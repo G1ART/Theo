@@ -1091,6 +1091,8 @@ export function ImageStandardizeEditor({
   const [wizardStep, setWizardStep] = useState<
     "perspective" | "tone" | "confirm"
   >("perspective");
+  const wizardStepRef = useRef(wizardStep);
+  wizardStepRef.current = wizardStep;
   // Track whether the user has touched the picker on step 1. Enables
   // the "자동 감지값 복원" secondary action.
   const [perspectiveUserAdjusted, setPerspectiveUserAdjusted] =
@@ -1206,7 +1208,11 @@ export function ImageStandardizeEditor({
     [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint] | null
   >(null);
   const perspectiveCornersRef = useRef<Quad | null>(null);
-  perspectiveCornersRef.current = perspectiveCorners;
+  // A render with a still-null state must not wipe the quad the
+  // confirm click just stored. Detection does not write this ref.
+  if (perspectiveCorners) perspectiveCornersRef.current = perspectiveCorners;
+  const confirmedQuadRef = useRef<Quad | null>(null);
+  const liveQuadRef = useRef<Quad | null>(null);
   const lastSuccessfulSourceCornersRef = useRef<Quad | null>(
     sourceCornersFromDraft(enhancement ?? null),
   );
@@ -1465,10 +1471,12 @@ export function ImageStandardizeEditor({
       : wantsEllipseRestore
         ? ellipseCorners
         : pathChoice === "ai"
-          ? (perspectiveCornersRef.current ??
+          ? (confirmedQuadRef.current ??
+            perspectiveCornersRef.current ??
             lastSuccessfulSourceCornersRef.current ??
             sourceCornersFromDraft(enhancePreviewRef.current))
-          : (perspectiveCornersRef.current ??
+          : (confirmedQuadRef.current ??
+            perspectiveCornersRef.current ??
             (analysis
               ? (resolveAutoCorners({
                   suggestedRectangleCorners:
@@ -1996,6 +2004,8 @@ export function ImageStandardizeEditor({
     didAutoPreviewRef.current = false;
     lastPreviewRecipeKeyRef.current = "";
     perspectiveCornersRef.current = null;
+    confirmedQuadRef.current = null;
+    liveQuadRef.current = null;
     setVisionQuad(null);
     setVisionConfidence(0);
     setVisionLook(null);
@@ -2047,7 +2057,14 @@ export function ImageStandardizeEditor({
           setInputType(seed.look.colorMode);
           setIntensity(seed.look.intensity);
         }
-        if (corners && !perspectiveUserAdjustedRef.current) {
+        // A confirmed quad is the one the artist saw. A later detection
+        // must not replace it, and save does not call this again.
+        if (
+          corners &&
+          !perspectiveUserAdjustedRef.current &&
+          !confirmedQuadRef.current &&
+          wizardStepRef.current === "perspective"
+        ) {
           setWizardPerspectiveDraft(null);
           setPerspectiveResetToken((n) => n + 1);
         }
@@ -2143,6 +2160,8 @@ export function ImageStandardizeEditor({
     setWizardStep("perspective");
     setPerspectiveCorners(null);
     perspectiveCornersRef.current = null;
+    confirmedQuadRef.current = null;
+    liveQuadRef.current = null;
     lastSuccessfulSourceCornersRef.current = null;
     lastPreviewRecipeKeyRef.current = "";
     onEnhance(null);
@@ -2649,6 +2668,7 @@ export function ImageStandardizeEditor({
                       showQuadChrome={quadChrome.show}
                       fitFrame={inEnhanceDialog}
                       resetToken={perspectiveResetToken}
+                      quadCommitRef={liveQuadRef}
                       onChange={(q) => {
                         // The inset held while recognition is in
                         // progress is not a placement.
@@ -2750,14 +2770,19 @@ export function ImageStandardizeEditor({
                         if (boundaryMode === "silhouette") {
                           if (!silhouetteFileRef.current) return;
                           perspectiveCornersRef.current = null;
+                          confirmedQuadRef.current = null;
                           setPerspectiveCorners(null);
                         } else if (perspectiveSkipped) {
                           perspectiveCornersRef.current = null;
+                          confirmedQuadRef.current = null;
                           setPerspectiveCorners(null);
                         } else {
                           const snapshot =
+                            liveQuadRef.current ??
                             wizardPerspectiveDraft ??
                             wizardPerspectiveSeed;
+                          liveQuadRef.current = snapshot;
+                          confirmedQuadRef.current = snapshot;
                           perspectiveCornersRef.current = snapshot;
                           setPerspectiveCorners(snapshot);
                         }

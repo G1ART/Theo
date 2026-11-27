@@ -1,11 +1,10 @@
 // 2026-08-06 — Contract test for EXIF orientation math.
 //
-// The local flat engine feeds a per-file crop rectangle in normalized
-// [0,1] space into `createImageBitmap(...opts, imageOrientation:
-// "from-image")`. Once orientation is applied, the visual width/height
-// swap for EXIF orientations 5/6/7/8 (rotated ±90°). The engine assumes
-// its `srcW/srcH` reflect the *visual* frame after orientation, so we
-// document and lock that invariant with a small pure function.
+// The local flat engine decodes with EXIF orientation first, then crops
+// that oriented bitmap. It does not pass the crop rectangle into
+// `createImageBitmap` (that combination is not the oriented pixel
+// space). Visual width/height still swap for orientations 5/6/7/8.
+// `srcW/srcH` are the oriented frame.
 //
 // This test doesn't touch a real ImageBitmap (jsdom-free). It captures
 // the geometry contract that portrait-shot photos (orientation 6/8)
@@ -31,10 +30,10 @@ function visualDimensions(
 
 /**
  * Convert a normalized visual-frame crop rect back into sensor-space
- * pixel coordinates. This is the inverse the engine implicitly relies
- * on when it draws a cropped region — with imageOrientation applied
- * the browser handles the mapping, but for offline geometry validation
- * we replicate it.
+ * pixel coordinates. The engine no longer asks the browser to do this
+ * inside `createImageBitmap`; it crops the already-oriented bitmap.
+ * The mapping stays here so a portrait phone shot is still described
+ * against its visual frame.
  */
 function visualCropToSensor(
   crop: { x: number; y: number; w: number; h: number },

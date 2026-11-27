@@ -1,6 +1,16 @@
 # Abstract MVP — HANDOFF (Single Source of Truth)
 
-Last updated: 2026-11-10
+Last updated: 2026-11-27
+
+## 2026-11-27 — 업로드 크롭이 확인한 네 점과 다른 영역으로 저장되던 문제
+
+> **Supabase SQL:** 없음. **환경 변수 추가·변경 없음.**
+
+- API가 원인이 아니다. 작품 사각형 감지는 파일당 한 번이고, 첫 화면의 네 점은 그 좌표다. 포토룸(원형·비정형) 경로는 그대로다. 이미 올라간 작품 파일은 다시 자르지 않는다.
+- 화면과 비전 JPEG는 방향이 적용된 사진의 0–1 좌표다. 저장 워프는 `createImageBitmap`에 크롭 사각형과 EXIF 방향을 같이 넘겨, 그 사각형이 방향 적용 전과 어긋나면 위·왼쪽 액자가 들어가고 반대편 캔버스가 잘렸다. 확인·저장은 감지를 다시 부르지 않는다.
+- 방향을 먼저 푼 비트맵에서 확인한 네 점(손으로 옮긴 점 포함)만 자른다. 핸들은 `object-contain`으로 실제 그려진 픽셀에 붙는다. 그 쿼드는 ref에 두고, 이후 감지가 덮어쓰지 않는다.
+
+**Verified:** `npx tsc --noEmit`. `confirmedQuadCrop`, orientation, curvature, boundaryPreservation, geometry, cornerPickerGeometry, keystoneRegression, enhance-preview-commits. 확인한 쿼드는 읽기 창의 원점이 아니라 그 안쪽이고, 출력 첫 픽셀은 프레임 밴드가 아니다. 로그인된 업로드를 끝까지 눌러 보지는 못했다.
 
 ## 2026-11-10 — 사이드 업로드 버튼을 조금 두껍게
 

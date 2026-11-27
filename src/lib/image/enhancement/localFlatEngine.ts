@@ -47,6 +47,11 @@ import {
 import { planArtworkRectification, type EdgeNudges } from "./rectifyArtwork";
 import { renderRectifiedYielding } from "./geometry.worker";
 import {
+  bufferCornersForSourceQuad,
+  cropRectFromCorners,
+  orientedReadWindow,
+} from "./cropWindow";
+import {
   resolveProLookConfig,
   runProLook,
   type ProLookTimings,
@@ -393,33 +398,6 @@ async function decodeOriented(file: File): Promise<ImageBitmap> {
   }
 }
 
-async function decodeOrientedRegion(
-  file: File,
-  sx: number,
-  sy: number,
-  sw: number,
-  sh: number,
-  outW: number,
-  outH: number,
-): Promise<ImageBitmap> {
-  const opts: ImageBitmapOptions = {
-    resizeWidth: outW,
-    resizeHeight: outH,
-    resizeQuality: "high",
-    imageOrientation: "from-image",
-  };
-  try {
-    return await createImageBitmap(file, sx, sy, sw, sh, opts);
-  } catch {
-    // Older Safari can reject the option — retry without orientation.
-    return await createImageBitmap(file, sx, sy, sw, sh, {
-      resizeWidth: outW,
-      resizeHeight: outH,
-      resizeQuality: "high",
-    });
-  }
-}
-
 /**
  * 2026-10-01 bulk-claim-4 helper.
  *
@@ -644,66 +622,73 @@ export async function runFlatEnhancement(
 
   let srcW: number;
   let srcH: number;
+  let oriented: ImageBitmap;
   try {
-    // Probe with orientation so `srcW/srcH` reflect the *visual* frame
-    // after EXIF rotation — otherwise a portrait phone shot would be
-    // cropped against its landscape sensor dimensions and the preview
-    // would come out sideways. See:
-    // https://developer.mozilla.org/en-US/docs/Web/API/ImageBitmapOptions
+    // One oriented decode, no source rectangle. `createImageBitmap`
+    // with a crop AND imageOrientation does not keep the crop in the
+    // same pixel space as `<img>` / the vision JPEG (Chrome and Safari
+    // have both applied that rectangle before orientation). The handles
+    // are in the oriented photo, so the crop has to be too.
     const t0 = performance.now();
-    const probe = await decodeOriented(input.file);
-    srcW = probe.width;
-    srcH = probe.height;
-    try {
-      probe.close();
-    } catch {}
+    oriented = await decodeOriented(input.file);
+    srcW = oriented.width;
+    srcH = oriented.height;
     stageTimings.decodeMs = Math.max(0, Math.round(performance.now() - t0));
   } catch {
     return bail("decode_failed");
   }
 
-  const cropPxX = Math.round(cropNormalized.x * srcW);
-  const cropPxY = Math.round(cropNormalized.y * srcH);
-  const cropPxW = Math.max(1, Math.round(cropNormalized.w * srcW));
-  const cropPxH = Math.max(1, Math.round(cropNormalized.h * srcH));
-  // Keep a band around the corner box so an outward bow is still in
-  // the buffer. The output long edge stays the corner box, not the band.
-  const searchMargin = warpCorners
-    ? Math.max(12, Math.round(Math.min(cropPxW, cropPxH) * 0.08))
-    : 0;
-  const readX = Math.max(0, cropPxX - searchMargin);
-  const readY = Math.max(0, cropPxY - searchMargin);
-  const readR = Math.min(srcW, cropPxX + cropPxW + searchMargin);
-  const readB = Math.min(srcH, cropPxY + cropPxH + searchMargin);
-  const readW = Math.max(1, readR - readX);
-  const readH = Math.max(1, readB - readY);
-  const longestCropEdge = Math.max(cropPxW, cropPxH);
-  const scale = longestCropEdge > maxLongEdge ? maxLongEdge / longestCropEdge : 1;
-  const outW = Math.max(1, Math.round(readW * scale));
-  const outH = Math.max(1, Math.round(readH * scale));
+  const read = orientedReadWindow(
+    warpCorners ? cropRectFromCorners(warpCorners) : cropNormalized,
+    srcW,
+    srcH,
+    maxLongEdge,
+    warpCorners ? 0.08 : 0,
+  );
+  const { readX, readY, readW, readH, outW, outH, scaleX, scaleY } = read;
+  // The output long edge stays the corner box, not the search band.
 
-  if (isAborted()) return bail("aborted");
+  if (isAborted()) {
+    try {
+      oriented.close();
+    } catch {
+      /* ignore */
+    }
+    return bail("aborted");
+  }
 
   let canvas: HTMLCanvasElement | OffscreenCanvas;
   let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
   try {
-    const bitmap = await decodeOrientedRegion(
-      input.file,
+    const surface = makeCanvas(outW, outH);
+    canvas = surface.canvas;
+    ctx = surface.ctx;
+    if ("imageSmoothingQuality" in ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+    }
+    ctx.drawImage(
+      oriented as CanvasImageSource,
       readX,
       readY,
       readW,
       readH,
+      0,
+      0,
       outW,
       outH,
     );
-    const surface = makeCanvas(outW, outH);
-    canvas = surface.canvas;
-    ctx = surface.ctx;
-    ctx.drawImage(bitmap as CanvasImageSource, 0, 0, outW, outH);
     try {
-      bitmap.close();
-    } catch {}
+      oriented.close();
+    } catch {
+      /* ignore */
+    }
   } catch {
+    try {
+      oriented.close();
+    } catch {
+      /* ignore */
+    }
     return bail("decode_failed");
   }
 
@@ -719,21 +704,9 @@ export async function runFlatEnhancement(
     try {
       const twarp = performance.now();
       const srcData = ctx.getImageData(0, 0, outW, outH);
-      const scaleX = outW / readW;
-      const scaleY = outH / readH;
-      const pxCorners: [
-        [number, number],
-        [number, number],
-        [number, number],
-        [number, number],
-      ] = [
-        [(warpCorners[0][0] * srcW - readX) * scaleX, (warpCorners[0][1] * srcH - readY) * scaleY],
-        [(warpCorners[1][0] * srcW - readX) * scaleX, (warpCorners[1][1] * srcH - readY) * scaleY],
-        [(warpCorners[2][0] * srcW - readX) * scaleX, (warpCorners[2][1] * srcH - readY) * scaleY],
-        [(warpCorners[3][0] * srcW - readX) * scaleX, (warpCorners[3][1] * srcH - readY) * scaleY],
-      ];
+      const pxCorners = bufferCornersForSourceQuad(warpCorners, read);
       pinnedWall = sampleWallRefOutsideQuad(srcData, pxCorners);
-      const longEdge = Math.max(1, Math.round(longestCropEdge * scale));
+      const longEdge = read.cornerLongEdge;
       const plan = planArtworkRectification({
         raster: { data: srcData.data, width: outW, height: outH },
         corners: pxCorners,

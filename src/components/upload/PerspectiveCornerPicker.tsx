@@ -49,6 +49,7 @@ import {
   type CornerIndex,
   type Quad,
 } from "@/lib/image/enhancement/cornerPickerGeometry";
+import { objectContainContentRect } from "@/lib/image/enhancement/objectContainRect";
 import { useT } from "@/lib/i18n/useT";
 
 type Props = {
@@ -114,6 +115,12 @@ type Props = {
    * the picture instead of under a tall aspect box.
    */
   fitFrame?: boolean;
+  /**
+   * The quad currently drawn. Written whenever the handles move so
+   * confirm can warp this quad even if the parent draft is a render
+   * behind. Detection must not overwrite it after confirm.
+   */
+  quadCommitRef?: { current: Quad | null };
 };
 
 const HANDLE_LABELS = ["TL", "TR", "BR", "BL"] as const;
@@ -132,11 +139,18 @@ export function PerspectiveCornerPicker({
   autoHint = false,
   showQuadChrome = true,
   fitFrame = false,
+  quadCommitRef,
 }: Props) {
   const { t } = useT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const imgRectRef = useRef<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  });
   const [fitted, setFitted] = useState<{ w: number; h: number } | null>(null);
   // Seed derivation. Re-evaluates on every render but does NOT drive a
   // re-seed effect by itself — see the sentinel guards below.
@@ -153,6 +167,9 @@ export function PerspectiveCornerPicker({
   seedQuadRef.current = seedQuad;
 
   const [quad, setQuadRaw] = useState<Quad>(seedQuad);
+  const rememberQuad = (q: Quad) => {
+    if (quadCommitRef) quadCommitRef.current = q;
+  };
   const [activeCorner, setActiveCorner] = useState<CornerIndex>(0);
   // 2026-10-01 — track the last quad we are confident is valid. Updated
   // every time `setQuad` is called with a quad that passes bounds +
@@ -175,6 +192,7 @@ export function PerspectiveCornerPicker({
     if (dragCornerRef.current == null) {
       lastValidQuadRef.current = seedQuad;
       setQuadRaw(seedQuad);
+      rememberQuad(seedQuad);
     }
   }
   // Local reset counter — bumped when the user clicks "reset". Combined
@@ -215,6 +233,7 @@ export function PerspectiveCornerPicker({
         ) {
           lastValidQuadRef.current = resolved;
         }
+        rememberQuad(resolved);
         return resolved;
       });
     },
@@ -240,11 +259,13 @@ export function PerspectiveCornerPicker({
   }, [quad, onChange]);
 
   const rectBounds = useCallback(() => {
-    // Prefer the actually-rendered image rect (object-contain letterbox)
-    // over the raw container rect — otherwise handles land outside the
-    // visible image when the container aspect ratio doesn't match the
-    // image aspect ratio. Falls back to container rect on early mount
-    // before the image has laid out.
+    // Drag deltas use the painted object-contain rect, not the layout
+    // box. The layout box includes letterbox bars, so a handle that
+    // looks like it sits on the canvas would store a different point.
+    const painted = imgRectRef.current;
+    if (painted.width > 0 && painted.height > 0) {
+      return { width: painted.width, height: painted.height };
+    }
     const el = imgRef.current;
     if (el && el.getBoundingClientRect().width > 0) {
       return el.getBoundingClientRect();
@@ -388,22 +409,34 @@ export function PerspectiveCornerPicker({
       const cr = container.getBoundingClientRect();
       const target = img && img.getBoundingClientRect().width > 0 ? img : container;
       const r = target.getBoundingClientRect();
-      setImgRect({
+      const box = {
         left: r.left - cr.left,
         top: r.top - cr.top,
         width: r.width,
         height: r.height,
-      });
+      };
+      const nw = img?.naturalWidth || imageWidth;
+      const nh = img?.naturalHeight || imageHeight;
+      const content = objectContainContentRect(box, nw, nh);
+      imgRectRef.current = content;
+      setImgRect(content);
     };
     measure();
+    img?.addEventListener("load", measure);
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(measure);
       ro.observe(container);
       if (img) ro.observe(img);
-      return () => ro.disconnect();
+      return () => {
+        img?.removeEventListener("load", measure);
+        ro.disconnect();
+      };
     }
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    return () => {
+      img?.removeEventListener("load", measure);
+      window.removeEventListener("resize", measure);
+    };
   }, [imageUrl, imageWidth, imageHeight, fitted?.w, fitted?.h]);
 
   useLayoutEffect(() => {
