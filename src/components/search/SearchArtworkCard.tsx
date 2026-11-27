@@ -11,6 +11,7 @@ import { readDisplayAdjust } from "@/lib/image/displayAdjust";
 import { pickLocalizedArtworkTitle } from "@/lib/i18n/pickLocalized";
 import { useT } from "@/lib/i18n/useT";
 import { searchArtworkHrefs } from "@/lib/search/artworkQuery";
+import { searchCardShowsAsArtist } from "@/lib/search/credit";
 import { formatArtworkSizeOverlay } from "@/lib/size/format";
 import { useSizeUnitPref } from "@/lib/size/preference";
 import {
@@ -63,6 +64,7 @@ export function SearchArtworkCard({ artwork }: Props) {
     artistIsExternal: isExternal,
   });
   const handle = isExternal ? "" : formatUsername(credited);
+  const showArtist = searchCardShowsAsArtist(credited, isExternal);
   const title = pickLocalizedArtworkTitle(artwork, locale);
   const sizeLabel = formatArtworkSizeOverlay(artwork.size, locale, artwork.size_unit ?? null, sizePref);
 
@@ -93,6 +95,7 @@ export function SearchArtworkCard({ artwork }: Props) {
         <h3 className="mt-2 truncate text-sm text-zinc-900">{title}</h3>
         {artwork.year ? <p className="truncate text-xs text-zinc-500">{artwork.year}</p> : null}
       </button>
+      {showArtist ? (
       <div className="mt-1 flex min-w-0 items-baseline gap-2 text-sm" data-artist-profile={hrefs.artistHref ?? ""}>
         <ArtworkArtistName
           name={artistName}
@@ -112,6 +115,7 @@ export function SearchArtworkCard({ artwork }: Props) {
           </Link>
         ) : null}
       </div>
+      ) : null}
     </article>
   );
 }

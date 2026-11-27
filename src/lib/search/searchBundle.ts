@@ -1,8 +1,9 @@
 import { hasPublicLinkableUsername } from "@/lib/identity/format";
 import { findArtworkIdsForQuery } from "@/lib/search/findArtworkIds";
+import { findExhibitionsForQuery, type SearchExhibition } from "@/lib/search/findExhibitions";
 import {
+  assembleSearchPeople,
   classifySearchIntent,
-  exactNameToken,
   orderArtworkIds,
   type SearchIntent,
 } from "@/lib/search/searchIntent";
@@ -13,23 +14,12 @@ export type SearchBundle = {
   intent: SearchIntent;
   artworkIds: string[];
   people: PeopleRec[];
+  exhibitions: SearchExhibition[];
+  /** True when the people list came from a name search, not only related artists. */
+  peopleFromNames: boolean;
 };
 
 const ID_CAP = 400;
-
-function namedPeople(query: string, people: PeopleRec[], personId: string | null): PeopleRec[] {
-  const tokens = query.trim().split(/\s+/).filter(Boolean);
-  const hits = people.filter(
-    (person) =>
-      hasPublicLinkableUsername(person) &&
-      (exactNameToken(tokens.join(" "), person) || tokens.some((token) => exactNameToken(token, person))),
-  );
-  if (!personId) return hits;
-  return [
-    ...hits.filter((person) => person.id === personId),
-    ...hits.filter((person) => person.id !== personId),
-  ];
-}
 
 async function publicArtistIds(ids: string[]): Promise<{ id: string; artistId: string | null }[]> {
   const found = new Map<string, string | null>();
@@ -58,20 +48,25 @@ async function publicArtistIds(ids: string[]): Promise<{ id: string; artistId: s
  */
 export async function prepareSearch(raw: string): Promise<SearchBundle> {
   const query = raw.trim();
-  if (!query) return { intent: "work", artworkIds: [], people: [] };
+  if (!query) return { intent: "work", artworkIds: [], people: [], exhibitions: [], peopleFromNames: false };
 
-  const [peopleRes, ids, related] = await Promise.all([
+  const [peopleRes, ids, related, exhibitions] = await Promise.all([
     searchPeople({ q: query, limit: 20 }),
     findArtworkIdsForQuery({ query, mode: "public", limit: ID_CAP }),
     searchArtistsByArtwork({ q: query, limit: 40 }),
+    findExhibitionsForQuery(query),
   ]);
   const people = (peopleRes.data ?? []).filter((person) => hasPublicLinkableUsername(person));
   const { intent, personId } = classifySearchIntent(query, people);
   const rows = await publicArtistIds(ids);
   const artworkIds = orderArtworkIds(rows, intent === "work" ? null : personId);
-  const listed =
-    intent === "work"
-      ? (related.data ?? []).filter((person) => hasPublicLinkableUsername(person))
-      : namedPeople(query, people, personId);
-  return { intent, artworkIds, people: listed };
+  const relatedPeople = (related.data ?? []).filter((person) => hasPublicLinkableUsername(person));
+  const listed = assembleSearchPeople(query, intent, personId, people, relatedPeople);
+  return {
+    intent,
+    artworkIds,
+    people: listed,
+    exhibitions,
+    peopleFromNames: people.length > 0,
+  };
 }

@@ -62,6 +62,7 @@ for (const fn of ["search_people", "search_people_with_external", "search_artist
 
 for (const fn of [
   "search_artwork_ids",
+  "search_exhibition_ids",
   "search_people",
   "search_people_with_external",
   "search_artists_by_artwork",
@@ -72,6 +73,29 @@ for (const fn of [
   assert.match(sql, /word_similarity/, `${file}: ${fn} accepts a light typo`);
 }
 
+for (const fn of ["search_artwork_ids", "search_exhibition_ids"]) {
+  const { file, sql } = latest(fn);
+  assert.match(sql, /score >= 0\.5/, `${file}: ${fn} keeps the 0.5 typo line`);
+}
+
+const shows = latest("search_exhibition_ids");
+assert.match(shows.sql, /returns\s+table\s*\(\s*id uuid\s*\)/i, `${shows.file}: exhibition search returns ids`);
+assert.match(shows.sql, /security\s+invoker/i, `${shows.file}: exhibition RLS applies to the caller`);
+assert.match(shows.sql, /status in \('live', 'ended'\)/, `${shows.file}: other people's unpublished shows stay out`);
+assert.match(ids.sql, /a\.visibility = 'public'/, `${ids.file}: public search still hides drafts`);
+assert.match(ids.sql, /search_fold_text/, `${ids.file}: artwork titles use the hanja fold`);
+
+const readings = latest("search_hanja_reading");
+assert.match(readings.sql, /同/, `${readings.file}: 동 and 同 are the same syllable`);
+assert.match(readings.sql, /'동'/, `${readings.file}: the reading is the hangul syllable`);
+assert.match(readings.sql, /沁/, `${readings.file}: 심 and 沁 are the same syllable`);
+assert.match(readings.sql, /源/, `${readings.file}: 원 and 源 are the same syllable`);
+assert.doesNotMatch(readings.sql, LOCKED, `${readings.file}: readings read no price column`);
+
+const fold = latest("search_fold_text");
+assert.match(fold.sql, /search_hanja_reading/, `${fold.file}: fold uses the same-reading hanja`);
+assert.doesNotMatch(fold.sql, LOCKED, `${fold.file}: fold reads no price column`);
+
 const old = readFileSync(join(dir, "20261007160000_search_artist_name_and_typo.sql"), "utf8");
 assert.match(old, /^-- 적용하지 말 것/, "20261007160000 says not to apply it");
 assert.equal(codeOf(old).trim(), "", "20261007160000 has no executable SQL");
@@ -79,6 +103,7 @@ assert.equal(codeOf(old).trim(), "", "20261007160000 has no executable SQL");
 for (const file of [
   "20261017230024_search_name_and_typo_live.sql",
   "20261017230340_search_typo_numbers_dedup_order.sql",
+  "20261127221637_search_fold_hangul_exhibitions.sql",
 ]) {
   const sql = readFileSync(join(dir, file), "utf8");
   assert.ok(!/\$[a-z]*_[a-z_]*\$/i.test(sql), `${file}: dollar tags are letters only`);

@@ -10,6 +10,7 @@
  * know the list; the client sends these expanded tokens.
  */
 
+import { foldSearchText } from "@/lib/search/foldHangul";
 import {
   crossScriptAlts,
   hasHangulText,
@@ -322,6 +323,11 @@ export function artworkMatchesSearch(query: string, art: ArtworkSearchSource): b
     claim.external_artists?.display_name_ko ?? "",
     claim.external_artists?.display_name_en ?? "",
   ]);
+  const folded = foldSearchText(
+    [art.title, art.title_ko, art.title_en, ...(art.exhibitionTitles ?? [])]
+      .filter((field): field is string => typeof field === "string" && field.trim().length > 0)
+      .join(" "),
+  );
   return recordMatchesQuery(query, [
     art.title,
     art.title_ko,
@@ -337,6 +343,7 @@ export function artworkMatchesSearch(query: string, art: ArtworkSearchSource): b
     ...nameFields(art.uploader),
     ...claimNames,
     ...(art.exhibitionTitles ?? []),
+    folded || null,
   ]);
 }
 
