@@ -45,13 +45,14 @@ export default function Home() {
           router.replace(PUBLIC_FEED_DESTINATION);
           return;
         }
+        // The feed walk has already started from the document. Don't wait
+        // for the auth-state RPC before showing it. If this account still
+        // needs onboarding or a password, leave the feed for that step.
+        router.replace(DEFAULT_DESTINATION);
         const state = await getMyAuthState();
         if (cancelled) return;
-        // Session was just verified above. If the RPC is transiently
-        // unhappy, route the user to the default destination rather
-        // than kicking them back to login.
         const { to } = routeByAuthState(state, { sessionPresent: true });
-        router.replace(to);
+        if (to !== DEFAULT_DESTINATION) router.replace(to);
       } catch {
         if (cancelled) return;
         router.replace(DEFAULT_DESTINATION);

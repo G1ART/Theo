@@ -17,6 +17,7 @@ import { IrDemoBanner } from "@/components/irDemo/IrDemoBanner";
 import { ListScrollRestorer } from "@/components/list/ListScrollRestorer";
 import { EntryTrailTracker } from "@/components/nav/EntryTrailTracker";
 import { FEED_RELOAD_BOOT_SCRIPT } from "@/lib/feed/feedSessionKeys";
+import { feedWalkBootScript } from "@/lib/feed/walk/boot";
 import { LIST_RELOAD_BOOT_SCRIPT } from "@/lib/list/scrollRestore";
 import { VIEWER_PENDING_BOOT_SCRIPT } from "@/lib/artworks/viewerFields";
 import { LocaleProvider } from "@/lib/i18n/LocaleContext";
@@ -103,6 +104,7 @@ export default async function RootLayout({
         className={`${suit.variable} ${geistSans.variable} ${geistMono.variable} antialiased`}
         translate="no"
       >
+        <script id="feed-walk-boot" dangerouslySetInnerHTML={{ __html: feedWalkBootScript(initialLocale) }} />
         <Script id="feed-reload-scroll" strategy="beforeInteractive">
           {FEED_RELOAD_BOOT_SCRIPT}
         </Script>

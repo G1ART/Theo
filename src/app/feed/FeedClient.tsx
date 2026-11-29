@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { getSession } from "@/lib/supabase/auth";
 import { ExploreTaxonomyContent } from "@/components/ExploreTaxonomyContent";
 import { FeedWalk } from "@/components/feed/walk/FeedWalk";
+import { readPersistedAuth } from "@/lib/feed/walk/boot";
+import { FeedGridSkeleton } from "@/components/ds";
 import { PageShell } from "@/components/ds/PageShell";
 import { FeedHeader, type ExploreTab } from "@/components/feed/FeedHeader";
 import { BilingualDiscoveryBanner } from "@/components/bilingual/BilingualDiscoveryBanner";
@@ -18,11 +20,14 @@ export function FeedClient() {
   const [sessionReady, setSessionReady] = useState(false);
 
   useEffect(() => {
+    const persisted = readPersistedAuth();
+    if (persisted) setUserId(persisted.userId);
+    setSessionReady(true);
     let cancelled = false;
     getSession().then(({ data: { session } }) => {
       if (cancelled) return;
-      setUserId(session?.user?.id ?? null);
-      setSessionReady(true);
+      const id = session?.user?.id ?? null;
+      setUserId((prev) => (prev === id ? prev : id));
     });
     return () => {
       cancelled = true;
@@ -87,7 +92,9 @@ export function FeedClient() {
       */}
       {sessionReady && userId && <BilingualDiscoveryBanner />}
 
-      {!sessionReady ? null : tab === "foryou" || tab === "all" ? (
+      {!sessionReady ? (
+        <FeedGridSkeleton />
+      ) : tab === "foryou" || tab === "all" ? (
         <FeedWalk
           userId={userId}
           lane={feedWalkLane(tab, rawTab, !!userId)}

@@ -42,6 +42,8 @@ const WORK_CAP = 60;
 const CATALOG_HOPS = 30;
 const EXH_CAP = 10;
 const OPTIONAL_MS = 650;
+/** First page only. The catalog keeps the first 24 works either way; 80 rows were fetched and dropped. */
+const SCREEN_CATALOG_BATCH = 24;
 
 export type WalkLoadTiming = { ms: number; waves: number[]; skipped: string[] };
 
@@ -112,21 +114,25 @@ type CuratorInviteRow = {
 export async function loadWalkPools(
   supabase: SupabaseClient,
   opts: {
-    userId: string | null;
+    userId?: string | null;
+    /** Resolved in parallel with the public shelf, so auth is not a step before the catalog. */
+    userIdPromise?: Promise<string | null>;
+    requestedLane?: unknown;
     sort: "latest" | "popular";
     locale: Locale;
     cursor?: WalkCursor | null;
     lane?: WalkLane;
   }
-): Promise<{ viewer: WalkViewer; pools: WalkPools; timing: WalkLoadTiming }> {
-  const emptyViewer = blankViewer(opts.userId);
+): Promise<{ viewer: WalkViewer; pools: WalkPools; timing: WalkLoadTiming; lane: WalkLane }> {
   try {
     return await load(supabase, opts);
   } catch {
+    const userId = opts.userId ?? null;
     return {
-      viewer: emptyViewer,
+      viewer: blankViewer(userId),
       pools: emptyPools(),
       timing: { ms: 0, waves: [], skipped: ["error"] },
+      lane: opts.lane ?? "public",
     };
   }
 }
@@ -134,24 +140,37 @@ export async function loadWalkPools(
 async function load(
   supabase: SupabaseClient,
   opts: {
-    userId: string | null;
+    userId?: string | null;
+    userIdPromise?: Promise<string | null>;
+    requestedLane?: unknown;
     sort: "latest" | "popular";
     locale: Locale;
     cursor?: WalkCursor | null;
     lane?: WalkLane;
   }
-): Promise<{ viewer: WalkViewer; pools: WalkPools; timing: WalkLoadTiming }> {
+): Promise<{ viewer: WalkViewer; pools: WalkPools; timing: WalkLoadTiming; lane: WalkLane }> {
   const t0 = Date.now();
   const waves: number[] = [];
   const skipped: string[] = [];
   const mark = () => waves.push(Date.now() - t0);
-  const { userId, sort, locale } = opts;
-  const lane: WalkLane = opts.lane ?? (userId ? "personalized" : "public");
-  const rich = Boolean(userId) && lane === "personalized";
-  const followLane = Boolean(userId) && lane === "following";
+  const { sort, locale } = opts;
   const usedWorks = idsWithPrefix(opts.cursor?.used, "w");
   const usedEx = tailUsed(opts.cursor?.used, "e");
   const usedWorkSet = new Set(usedWorks);
+  const catalogBatch = opts.cursor ? CATALOG_BATCH : SCREEN_CATALOG_BATCH;
+  // The public shelf does not need the viewer. Start it before auth resolves.
+  const shelfTask = buildShelf(supabase, sort, usedEx, usedWorkSet, catalogBatch);
+
+  const userId = opts.userId ?? (opts.userIdPromise ? await opts.userIdPromise : null);
+  const lane: WalkLane =
+    opts.lane ??
+    (userId && opts.requestedLane === "following"
+      ? "following"
+      : userId && opts.requestedLane === "personalized"
+        ? "personalized"
+        : "public");
+  const rich = Boolean(userId) && lane === "personalized";
+  const followLane = Boolean(userId) && lane === "following";
 
   const viewerPack = userId && (rich || followLane)
     ? (async () => {
@@ -176,14 +195,10 @@ async function load(
         own: [] as string[],
       });
 
-  const catalog = followLane
-    ? Promise.resolve({ latest: [] as ExhRow[], recent: [] as WorkRow[], open: false })
-    : Promise.all([
-        latestExhibitions(supabase, usedEx),
-        recentWorks(supabase, sort, usedWorkSet),
-      ]).then(([latest, recent]) => ({ latest, recent: recent.rows, open: recent.open }));
-
-  const [pack, shelf] = await Promise.all([viewerPack, catalog]);
+  const [pack, shelf] = await Promise.all([
+    viewerPack,
+    followLane ? Promise.resolve(emptyShelf()) : shelfTask,
+  ]);
   mark();
   const viewerProfile = pack.profile;
   const viewerWorks = pack.works;
@@ -195,7 +210,6 @@ async function load(
   const school = firstSchool(viewerProfile?.education);
   const optionalMs = opts.cursor ? OPTIONAL_MS : 380;
 
-  const exhibitionIds = uniq([...ownExhibitionIds, ...shelf.latest.map((row) => row.id)]);
   const missing = ownExhibitionIds.filter((id) => !shelf.latest.some((row) => row.id === id));
   const seededIds = uniq([
     ...(userId ? [userId] : []),
@@ -207,12 +221,11 @@ async function load(
     ),
   ]);
 
-  const shownExhibitionIds = exhibitionIds.slice(0, EXH_CAP + 4);
-  const [extraExhibitions, links, thumbMap, claims, mediumRows, followedWorks, alumni, seededProfiles] = await Promise.all([
+  const [extraExhibitions, extraLinks, extraThumbs, extraClaims, mediumRows, followedWorks, alumni, seededProfiles] = await Promise.all([
     missing.length ? exhibitionsByIds(supabase, missing) : Promise.resolve([] as ExhRow[]),
-    exhibitionWorks(supabase, shownExhibitionIds),
-    exhibitionThumbMap(supabase, shownExhibitionIds),
-    exhibitionClaims(supabase, shownExhibitionIds),
+    missing.length ? exhibitionWorks(supabase, missing) : Promise.resolve([] as { exhibition_id: string | null; work_id: string | null }[]),
+    missing.length ? exhibitionThumbMap(supabase, missing) : Promise.resolve(new Map<string, ExhibitionThumbInput[]>()),
+    missing.length ? exhibitionClaims(supabase, missing) : Promise.resolve([] as { subject_profile_id: string | null; project_id: string | null }[]),
     rich
       ? withTimeout("medium", mediumMatches(supabase, viewerWorks, locale), optionalMs, [] as WorkRow[], skipped)
       : Promise.resolve([] as WorkRow[]),
@@ -232,6 +245,9 @@ async function load(
   ]);
   mark();
 
+  const links = [...shelf.links, ...extraLinks];
+  const thumbMap = mergeThumbMaps(shelf.thumbs, extraThumbs);
+  const claims = [...shelf.claims, ...extraClaims];
   const exhibitionRows = dedupeExhibitions([...extraExhibitions, ...shelf.latest]).slice(0, EXH_CAP + 4);
   const linkWorkIds = links.flatMap((row) => (row.work_id ? [row.work_id] : []));
   const priorityIds = uniq([
@@ -263,7 +279,15 @@ async function load(
 
   const seededSet = new Set(seededProfiles.map((row) => row.id));
   const profileGap = earlyPeople.filter((id) => !seededSet.has(id));
-  const [byId, gapProfiles, likeRows, follows] = await Promise.all([
+  const authorshipIds = uniq([
+    ...shelf.recent.map((row) => row.id),
+    ...missingWorkIds,
+    ...linkWorkIds,
+    ...viewerWorks.map((row) => row.id),
+    ...mediumRows.map((row) => row.id),
+    ...followedWorks.map((row) => row.id),
+  ]).slice(0, 200);
+  const [byId, gapProfiles, likeRows, follows, claimFetch] = await Promise.all([
     worksByIds(supabase, missingWorkIds),
     profilesByIds(supabase, profileGap),
     rich
@@ -284,6 +308,7 @@ async function load(
           skipped
         )
       : Promise.resolve({ ok: false, rows: [] as WalkFollow[] }),
+    authorshipClaims(supabase, authorshipIds),
   ]);
   mark();
 
@@ -369,10 +394,6 @@ async function load(
     }
   }
 
-  const claimFetch = await authorshipClaims(
-    supabase,
-    workRows.map((row) => row.id)
-  );
   const claimsByWork = new Map<string, AuthorshipClaim[]>();
   if (claimFetch.ok) {
     for (const claim of claimFetch.rows) {
@@ -485,6 +506,7 @@ async function load(
     viewer,
     pools: { people, works, exhibitions, engagements, follows: followRows, catalogOpen: shelf.open },
     timing: { ms: Date.now() - t0, waves, skipped },
+    lane,
   };
 }
 
@@ -832,6 +854,53 @@ async function ownExhibitions(
   ]);
 }
 
+type Shelf = {
+  latest: ExhRow[];
+  recent: WorkRow[];
+  open: boolean;
+  links: { exhibition_id: string | null; work_id: string | null }[];
+  thumbs: Map<string, ExhibitionThumbInput[]>;
+  claims: { subject_profile_id: string | null; project_id: string | null }[];
+};
+
+function emptyShelf(): Shelf {
+  return { latest: [], recent: [], open: false, links: [], thumbs: new Map(), claims: [] };
+}
+
+function mergeThumbMaps(
+  base: Map<string, ExhibitionThumbInput[]>,
+  extra: Map<string, ExhibitionThumbInput[]>
+): Map<string, ExhibitionThumbInput[]> {
+  if (extra.size === 0) return base;
+  const out = new Map(base);
+  for (const [id, rows] of extra) out.set(id, rows);
+  return out;
+}
+
+/**
+ * Latest exhibitions and the public catalog. Exhibition thumbs start as
+ * soon as the exhibition ids return, while the catalog query is still running.
+ */
+async function buildShelf(
+  supabase: SupabaseClient,
+  sort: "latest" | "popular",
+  excludeExhibitions: string[],
+  excludeWorks: ReadonlySet<string>,
+  batchSize: number
+): Promise<Shelf> {
+  const latestP = latestExhibitions(supabase, excludeExhibitions);
+  const recentP = recentWorks(supabase, sort, excludeWorks, batchSize);
+  const latest = await latestP;
+  const ids = latest.map((row) => row.id);
+  const [links, thumbs, claims, recent] = await Promise.all([
+    exhibitionWorks(supabase, ids),
+    exhibitionThumbMap(supabase, ids),
+    exhibitionClaims(supabase, ids),
+    recentP,
+  ]);
+  return { latest, recent: recent.rows, open: recent.open, links, thumbs, claims };
+}
+
 async function latestExhibitions(supabase: SupabaseClient, exclude: string[]): Promise<ExhRow[]> {
   const run = (skip: boolean) => {
     let query = supabase
@@ -1076,20 +1145,21 @@ async function worksByIds(supabase: SupabaseClient, ids: string[]): Promise<Work
 async function recentWorks(
   supabase: SupabaseClient,
   sort: "latest" | "popular",
-  exclude: ReadonlySet<string>
+  exclude: ReadonlySet<string>,
+  batchSize: number
 ): Promise<{ rows: WorkRow[]; open: boolean }> {
   const batches: WorkRow[][] = [];
   let after: { created_at: string; id: string; likes: number } | null = null;
   for (let hop = 0; hop < CATALOG_HOPS; hop++) {
     let batch: WorkRow[] = [];
     try {
-      batch = await catalogBatch(supabase, sort, after);
+      batch = await catalogBatch(supabase, sort, after, batchSize);
     } catch {
-      const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, CATALOG_BATCH);
+      const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, batchSize);
       return { rows: page.rows, open: page.rows.length > 0 };
     }
     batches.push(batch);
-    const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, CATALOG_BATCH);
+    const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, batchSize);
     if (page.rows.length >= CATALOG_WANT || !page.open) return page;
     const last = batch[batch.length - 1];
     if (!last?.created_at || !last.id) return { rows: page.rows, open: false };
@@ -1099,21 +1169,22 @@ async function recentWorks(
     }
     after = nextAfter;
   }
-  const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, CATALOG_BATCH);
+  const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, batchSize);
   return { rows: page.rows, open: page.rows.length > 0 };
 }
 
 async function catalogBatch(
   supabase: SupabaseClient,
   sort: "latest" | "popular",
-  after: { created_at: string; id: string; likes: number } | null
+  after: { created_at: string; id: string; likes: number } | null,
+  batchSize: number
 ): Promise<WorkRow[]> {
   let query = supabase
     .from("artworks")
     .select(WORK_WITH_ARTIST.replace("profiles!artist_id(", "profiles!artist_id!inner("))
     .eq("visibility", "public")
     .in("work_kind", [...MAIN_FEED_KINDS])
-    .limit(CATALOG_BATCH);
+    .limit(batchSize);
   if (sort === "popular") {
     query = query
       .order("likes_count", { ascending: false })

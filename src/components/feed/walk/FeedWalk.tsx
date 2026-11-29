@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { EmptyState, FeedGridSkeleton } from "@/components/ds";
+import { readPersistedAuth } from "@/lib/feed/walk/boot";
 import { keepVisibleModules } from "@/lib/feed/walk/content";
+import { splitFirstScreen } from "@/lib/feed/walk/screen";
 import type { FeedModule, WalkLane, WalkPage } from "@/lib/feed/walk/types";
 import { readFeedSnapshot, saveFeedSnapshot } from "@/lib/feed/scrollSnapshot";
 import {
@@ -73,6 +75,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   const loadingMoreRef = useRef(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const inflightRef = useRef<{ cursor: string; promise: Promise<WalkPage> } | null>(null);
+  const laterRef = useRef<FeedModule[]>([]);
   const restoreY = useRef<number | null>(boot && boot.scrollY > 0 ? boot.scrollY : null);
   const restoreGen = useRef(0);
   const snapshotKeyRef = useRef(snapshotKey);
@@ -80,10 +83,24 @@ export function FeedWalk({ userId, lane, sort }: Props) {
 
   const requestPage = useCallback(
     async (cursor: string | null): Promise<WalkPage> => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      if (cursor === null) {
+        const booted = takeFeedWalkBoot(lane, sort, locale);
+        if (booted) {
+          try {
+            return await booted;
+          } catch {
+            /* The early request missed this lane. Ask again. */
+          }
+        }
+      }
+      const persisted = readPersistedAuth();
+      let token = persisted?.accessToken;
+      if (!token) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        token = session?.access_token;
+      }
       const response = await fetch("/api/feed/walk", {
         method: "POST",
         headers: {
@@ -93,15 +110,18 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         body: JSON.stringify({ cursor, lane, sort, locale }),
       });
       if (!response.ok) throw new Error("walk");
-      const json = (await response.json()) as Partial<WalkPage>;
-      return {
-        scenario: json.scenario ?? null,
-        modules: keepVisibleModules(Array.isArray(json.modules) ? json.modules : []),
-        nextCursor: typeof json.nextCursor === "string" ? json.nextCursor : null,
-      };
+      const json = (await response.json()) as Partial<WalkPage> & { lane?: unknown };
+      if (typeof json.lane === "string" && json.lane !== lane) throw new Error("lane");
+      return normalizeWalk(json);
     },
     [lane, sort, locale]
   );
+
+  const showFirst = useCallback((page: WalkPage): FeedModule[] => {
+    const split = splitFirstScreen(page.modules);
+    laterRef.current = split.later;
+    return split.visible;
+  }, []);
 
   const prefetch = useCallback(
     (cursor: string | null) => {
@@ -152,6 +172,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     const seq = ++fetchSeqRef.current;
     const saved = readWalkSnap(snapshotKey, userId);
     if (saved) {
+      laterRef.current = [];
       if (saved.scrollY > 0) restoreY.current = saved.scrollY;
       cursorRef.current = saved.cursor;
       setModules(saved.modules);
@@ -163,6 +184,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     }
     restoreY.current = null;
     cursorRef.current = null;
+    laterRef.current = [];
     loadingMoreRef.current = false;
     inflightRef.current = null;
     setModules([]);
@@ -172,22 +194,31 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     void requestPage(null)
       .then((page) => {
         if (seq !== fetchSeqRef.current) return;
-        setModules(page.modules);
+        laterRef.current = [];
+        setModules(showFirst(page));
         cursorRef.current = page.nextCursor;
-        setHasMore(Boolean(page.nextCursor) && page.modules.length > 0);
+        setHasMore(laterRef.current.length > 0 || (Boolean(page.nextCursor) && page.modules.length > 0));
         setLoading(false);
-        prefetch(page.nextCursor);
       })
       .catch(() => {
         if (seq !== fetchSeqRef.current) return;
+        laterRef.current = [];
         setModules([]);
         setError(true);
         setHasMore(false);
         setLoading(false);
       });
-  }, [prefetch, requestPage, snapshotKey, userId]);
+  }, [requestPage, showFirst, snapshotKey, userId]);
 
   const loadMore = useCallback(async () => {
+    if (laterRef.current.length > 0) {
+      const extra = laterRef.current;
+      laterRef.current = [];
+      setModules((prev) => appendUnique(prev, extra));
+      if (!cursorRef.current) setHasMore(false);
+      else prefetch(cursorRef.current);
+      return;
+    }
     const cursor = cursorRef.current;
     if (loadingMoreRef.current || !cursor) return;
     loadingMoreRef.current = true;
@@ -219,12 +250,23 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     if (!el) return;
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting && !loadingMoreRef.current) void loadMore();
+        if (!entries[0]?.isIntersecting || loadingMoreRef.current) return;
+        if (laterRef.current.length > 0 && window.scrollY < 12) return;
+        void loadMore();
       },
-      { root: null, rootMargin: "1400px", threshold: 0 }
+      { root: null, rootMargin: "0px", threshold: 0 }
     );
     obs.observe(el);
-    return () => obs.disconnect();
+    const onScroll = () => {
+      if (laterRef.current.length === 0 || window.scrollY < 12 || loadingMoreRef.current) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.top <= window.innerHeight + 40) void loadMore();
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      obs.disconnect();
+      window.removeEventListener("scroll", onScroll);
+    };
   }, [hasMore, loadMore, modules.length]);
 
   const persistStateRef = useRef<WalkSnap>({
@@ -236,7 +278,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   useEffect(() => {
     persistStateRef.current = {
       userId,
-      modules,
+      modules: laterRef.current.length > 0 ? [...modules, ...laterRef.current] : modules,
       cursor: cursorRef.current,
       hasMore,
     };
@@ -283,6 +325,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       window.scrollTo(0, 0);
       if (!feedResetRefetches()) return;
       cursorRef.current = null;
+      laterRef.current = [];
       loadingMoreRef.current = false;
       inflightRef.current = null;
       const seq = ++fetchSeqRef.current;
@@ -294,21 +337,21 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       void requestPage(null)
         .then((page) => {
           if (seq !== fetchSeqRef.current) return;
-          setModules(page.modules);
+          setModules(showFirst(page));
           cursorRef.current = page.nextCursor;
-          setHasMore(Boolean(page.nextCursor) && page.modules.length > 0);
+          setHasMore(laterRef.current.length > 0 || (Boolean(page.nextCursor) && page.modules.length > 0));
           setLoading(false);
-          prefetch(page.nextCursor);
         })
         .catch(() => {
           if (seq !== fetchSeqRef.current) return;
+          laterRef.current = [];
           setModules([]);
           setError(true);
           setHasMore(false);
           setLoading(false);
         });
     });
-  }, [prefetch, requestPage]);
+  }, [requestPage, showFirst]);
 
   if (loading && modules.length === 0) {
     return <FeedGridSkeleton />;
@@ -329,11 +372,10 @@ export function FeedWalk({ userId, lane, sort }: Props) {
             void requestPage(null)
               .then((page) => {
                 if (seq !== fetchSeqRef.current) return;
-                setModules(page.modules);
+                setModules(showFirst(page));
                 cursorRef.current = page.nextCursor;
-                setHasMore(Boolean(page.nextCursor) && page.modules.length > 0);
+                setHasMore(laterRef.current.length > 0 || (Boolean(page.nextCursor) && page.modules.length > 0));
                 setLoading(false);
-                prefetch(page.nextCursor);
               })
               .catch(() => {
                 if (seq !== fetchSeqRef.current) return;
@@ -365,8 +407,8 @@ export function FeedWalk({ userId, lane, sort }: Props) {
 
   return (
     <div>
-      {modules.map((module) => (
-        <WalkModuleView key={module.key} module={module} userId={userId} lane={lane} />
+      {modules.map((module, index) => (
+        <WalkModuleView key={module.key} module={module} userId={userId} lane={lane} eager={index === 0} />
       ))}
       {hasMore && <div ref={sentinelRef} className="h-8" />}
       {paging && <p className="py-4 text-center text-xs text-zinc-400">{t("feed.walk.loading")}</p>}
@@ -375,6 +417,28 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       )}
     </div>
   );
+}
+
+function normalizeWalk(json: Partial<WalkPage>): WalkPage {
+  return {
+    scenario: json.scenario ?? null,
+    modules: keepVisibleModules(Array.isArray(json.modules) ? json.modules : []),
+    nextCursor: typeof json.nextCursor === "string" ? json.nextCursor : null,
+  };
+}
+
+function takeFeedWalkBoot(lane: WalkLane, sort: string, locale: string): Promise<WalkPage> | null {
+  if (typeof window === "undefined") return null;
+  const host = window as Window & { __theoFeedWalk?: { key: string; promise: Promise<Response> } };
+  const slot = host.__theoFeedWalk;
+  if (!slot || slot.key !== `${lane}:${sort}:${locale}`) return null;
+  delete host.__theoFeedWalk;
+  return slot.promise.then(async (response) => {
+    if (!response.ok) throw new Error("walk");
+    const json = (await response.json()) as Partial<WalkPage> & { lane?: unknown };
+    if (typeof json.lane === "string" && json.lane !== lane) throw new Error("lane");
+    return normalizeWalk(json);
+  });
 }
 
 function appendUnique(prev: FeedModule[], next: FeedModule[]): FeedModule[] {

@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArtworkSizeCapsule } from "@/components/artwork/ArtworkSizeCapsule";
 import { FollowButton } from "@/components/FollowButton";
 import { setArtworkBack } from "@/lib/artworkBack";
@@ -42,9 +42,11 @@ type Props = {
   module: FeedModule;
   userId: string | null;
   lane: "personalized" | "public" | "following";
+  /** First module on screen. Its card images use the existing thumb directly. */
+  eager?: boolean;
 };
 
-export function WalkModuleView({ module, userId, lane }: Props) {
+export function WalkModuleView({ module, userId, lane, eager = false }: Props) {
   const shown = visibleModule(module);
   if (!shown) return null;
   const artworkModule = isWalkArtworkModule(shown.type);
@@ -64,17 +66,17 @@ export function WalkModuleView({ module, userId, lane }: Props) {
         omitSecondaryCopy={artworkModule}
       />
       {shown.type === "artist_card" && (
-        <ArtistCard person={shown.person} works={shown.works} userId={userId} lane={lane} />
+        <ArtistCard person={shown.person} works={shown.works} userId={userId} lane={lane} eager={eager} />
       )}
       {shown.type === "artwork_gallery" && (
-        <WorkTrio works={shown.works} mode="gallery" desktopCount={walkGridDesktopCount(shown)} />
+        <WorkTrio works={shown.works} mode="gallery" desktopCount={walkGridDesktopCount(shown)} eager={eager} />
       )}
-      {shown.type === "exhibition_card" && <ExhibitionCard exhibition={shown.exhibition} />}
+      {shown.type === "exhibition_card" && <ExhibitionCard exhibition={shown.exhibition} eager={eager} />}
       {shown.type === "related_network" && (
         <Network people={shown.people} desktopCount={shown.desktopCount} />
       )}
       {(shown.type === "curators_view" || shown.type === "related_artwork") && (
-        <WorkTrio works={shown.works} mode="credits" desktopCount={walkGridDesktopCount(shown)} />
+        <WorkTrio works={shown.works} mode="credits" desktopCount={walkGridDesktopCount(shown)} eager={eager} />
       )}
     </section>
   );
@@ -115,11 +117,13 @@ function ArtistCard({
   works,
   userId,
   lane,
+  eager = false,
 }: {
   person: WalkPersonView;
   works: WalkWorkView[];
   userId: string | null;
   lane: Props["lane"];
+  eager?: boolean;
 }) {
   const { t } = useT();
   const cv = cvLine(person);
@@ -192,9 +196,9 @@ function ArtistCard({
           )}
         </div>
         <div className="mt-auto grid grid-cols-3 gap-3">
-          {shown.map((work) => (
+          {shown.map((work, index) => (
             <WorkLink key={work.id} work={work}>
-              <WorkThumb work={work} sizes="160px" alt={work.title} />
+              <WorkThumb work={work} sizes="160px" alt={work.title} priority={eager && index === 0} />
             </WorkLink>
           ))}
         </div>
@@ -207,28 +211,34 @@ function WorkTrio({
   works,
   mode,
   desktopCount,
+  eager = false,
 }: {
   works: WalkWorkView[];
   mode: "gallery" | "credits";
   desktopCount: number | null;
+  eager?: boolean;
 }) {
   const limit = desktopCount == null ? works.length : Math.max(desktopCount, FEED_BLOCK_MOBILE_COUNT);
   const shown = works.slice(0, limit);
   const trim = desktopCount === FEED_BLOCK_DESKTOP_COUNT ? ` ${WALK_ARTWORK_DESKTOP_TRIM_CLASS}` : "";
   return (
     <div className={`${WALK_ARTWORK_GRID_CLASS}${trim}`}>
-      {shown.map((work) =>
-        mode === "gallery" ? <GalleryTile key={work.id} work={work} /> : <CreditTile key={work.id} work={work} />
+      {shown.map((work, index) =>
+        mode === "gallery" ? (
+          <GalleryTile key={work.id} work={work} priority={eager && index < FEED_BLOCK_MOBILE_COUNT} />
+        ) : (
+          <CreditTile key={work.id} work={work} priority={eager && index < FEED_BLOCK_MOBILE_COUNT} />
+        )
       )}
     </div>
   );
 }
 
-function GalleryTile({ work }: { work: WalkWorkView }) {
+function GalleryTile({ work, priority = false }: { work: WalkWorkView; priority?: boolean }) {
   const caption = [work.title, work.year].filter(Boolean).join(" . ");
   return (
     <WorkLink work={work}>
-      <WorkThumb work={work} sizes={WALK_ARTWORK_IMAGE_SIZES} alt={work.title || work.artistName} />
+      <WorkThumb work={work} sizes={WALK_ARTWORK_IMAGE_SIZES} alt={work.title || work.artistName} priority={priority} />
       <div className="mt-2 min-w-0 space-y-0.5 text-sm text-zinc-900">
         {work.artistName && <p className="truncate font-medium">{work.artistName}</p>}
         {caption && <p className="truncate">{caption}</p>}
@@ -240,13 +250,13 @@ function GalleryTile({ work }: { work: WalkWorkView }) {
   );
 }
 
-function CreditTile({ work }: { work: WalkWorkView }) {
+function CreditTile({ work, priority = false }: { work: WalkWorkView; priority?: boolean }) {
   const { t } = useT();
   const rows = creditRows(work, t);
   return (
     <div className="min-w-0">
       <WorkLink work={work}>
-        <WorkThumb work={work} sizes={WALK_ARTWORK_IMAGE_SIZES} alt={work.title || work.artistName} />
+        <WorkThumb work={work} sizes={WALK_ARTWORK_IMAGE_SIZES} alt={work.title || work.artistName} priority={priority} />
       </WorkLink>
       <div className="mt-2 flex items-baseline justify-between gap-2 text-sm text-zinc-900">
         <p className="min-w-0 truncate font-medium">{work.title}</p>
@@ -272,7 +282,7 @@ function CreditTile({ work }: { work: WalkWorkView }) {
   );
 }
 
-function ExhibitionCard({ exhibition }: { exhibition: WalkExhibitionView }) {
+function ExhibitionCard({ exhibition, eager = false }: { exhibition: WalkExhibitionView; eager?: boolean }) {
   const { t } = useT();
   const src = exhibition.coverPath ? getArtworkImageUrl(exhibition.coverPath, "thumb") : null;
   const start = dotDate(exhibition.startDate);
@@ -292,7 +302,7 @@ function ExhibitionCard({ exhibition }: { exhibition: WalkExhibitionView }) {
         onClick={() => setExhibitionBack()}
         className="block focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300"
       >
-        <SquareImage src={src} alt="" sizes="200px" />
+        <SquareImage src={src} alt="" sizes="200px" priority={eager} />
       </Link>
       <div className="flex min-w-0 flex-col">
         <div className="flex min-w-0 flex-1 flex-col md:flex-row md:items-start md:gap-5">
@@ -324,8 +334,19 @@ function ExhibitionCard({ exhibition }: { exhibition: WalkExhibitionView }) {
 }
 
 function ExhibitionWorkThumbs({ works }: { works: ExhibitionThumb[] }) {
+  // These tiles are `md` and up. Mounting them on a phone still downloads
+  // the files. Wait until the viewport is wide enough.
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 768px)");
+    const apply = () => setWide(media.matches);
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
+  if (!wide) return null;
   return (
-    <div className="hidden min-w-0 flex-1 md:block">
+    <div className="min-w-0 flex-1">
       <ul className="ml-auto grid w-3/4 grid-cols-3 gap-3">
         {works.map((work) => (
           <li key={work.id} className="min-w-0">
@@ -340,6 +361,7 @@ function ExhibitionWorkThumbs({ works }: { works: ExhibitionThumb[] }) {
                   alt=""
                   fill
                   sizes="120px"
+                  unoptimized
                   className="object-cover"
                 />
               </div>
@@ -419,11 +441,21 @@ function WorkLink({ work, children }: { work: WalkWorkView; children: ReactNode 
   );
 }
 
-function WorkThumb({ work, alt, sizes }: { work: WalkWorkView; alt: string; sizes: string }) {
+function WorkThumb({
+  work,
+  alt,
+  sizes,
+  priority = false,
+}: {
+  work: WalkWorkView;
+  alt: string;
+  sizes: string;
+  priority?: boolean;
+}) {
   const { locale } = useT();
   const pref = useSizeUnitPref();
   const label = formatArtworkSizeOverlay(work.size, locale, work.sizeUnit, pref);
-  return <SquareImage src={workSrc(work, true)} alt={alt} sizes={sizes} sizeLabel={label} />;
+  return <SquareImage src={workSrc(work, true)} alt={alt} sizes={sizes} sizeLabel={label} priority={priority} />;
 }
 
 function SquareImage({
@@ -431,15 +463,19 @@ function SquareImage({
   alt,
   sizes,
   sizeLabel = null,
+  priority = false,
 }: {
   src: string | null;
   alt: string;
   sizes: string;
   sizeLabel?: string | null;
+  priority?: boolean;
 }) {
   return (
     <div className="relative aspect-square overflow-hidden bg-zinc-100">
-      {src ? <Image src={src} alt={alt} fill sizes={sizes} className="object-contain" /> : null}
+      {src ? (
+        <Image src={src} alt={alt} fill sizes={sizes} priority={priority} unoptimized className="object-contain" />
+      ) : null}
       <ArtworkSizeCapsule label={sizeLabel} />
     </div>
   );
@@ -473,7 +509,7 @@ function Avatar({ person, size }: { person: WalkPersonView; size: number }) {
       style={{ width: size, height: size }}
     >
       {src ? (
-        <Image src={src} alt="" width={size} height={size} className="h-full w-full object-cover" />
+        <Image src={src} alt="" width={size} height={size} unoptimized className="h-full w-full object-cover" />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-sm font-medium text-zinc-500">
           {person.name.slice(0, 1).toUpperCase()}
@@ -488,7 +524,7 @@ function Face({ name, src }: { name: string; src: string | null }) {
   return (
     <div className="h-6 w-6 overflow-hidden rounded-full border border-white bg-zinc-200">
       {resolved ? (
-        <Image src={resolved} alt="" width={24} height={24} className="h-full w-full object-cover" />
+        <Image src={resolved} alt="" width={24} height={24} unoptimized className="h-full w-full object-cover" />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-500">
           {name.slice(0, 1).toUpperCase()}
@@ -502,7 +538,7 @@ function MiniFace({ name, src }: { name: string; src: string | null }) {
   return (
     <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full bg-zinc-200">
       {src ? (
-        <Image src={src} alt="" width={28} height={28} className="h-full w-full object-cover" />
+        <Image src={src} alt="" width={28} height={28} unoptimized className="h-full w-full object-cover" />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-500">
           {name.slice(0, 1).toUpperCase()}
