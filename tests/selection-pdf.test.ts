@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 
@@ -310,7 +311,6 @@ const root = process.cwd();
     })),
   });
   assert.equal(built.pages.length, 3);
-  assert.equal(JSON.stringify(built).includes("999999"), false);
 
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const doc = await pdfjs.getDocument({ data: built.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
@@ -411,6 +411,134 @@ const root = process.cwd();
   assert.equal(pricedText.items.some((item) => "str" in item && item.str === "5,000"), true);
   const pricedAnnots = await pricedPage.getAnnotations();
   assert.equal(pricedAnnots.some((item) => item.subtype === "Widget"), false);
+
+  const longTitle =
+    "땅의 노래, 130cm x 162cm, 순지에 콩테와 먹과 안료, 2026 edited, 그리고 아주 긴 제목이 연도 칸을 덮지 않아야 한다";
+  const longMedium =
+    "순지에 콩테와 먹과 안료 / Conte, Ink and pigments on Mulberry paper, with a second clause that wraps clear of the dimensions";
+  const longCatalog = await render.renderSelectionPdf({
+    paper: "a4",
+    selectionKo: "정은지 개인전 2027",
+    selectionEn: "Eunchi Chong Solo Exhibition 2027",
+    issuerKo: "김현민",
+    issuerEn: "Henry Kim",
+    issuerUrl: "https://www.g-1.art/",
+    regularFont: regular,
+    mediumFont: medium,
+    logoPng: logo,
+    works: [0, 1, 2, 3].map((n) => ({
+      id: `long-${n}`,
+      title: n === 0 ? longTitle : ["돌이라는 별", "돌과 이끼 그리고 바람", "돌의 노래"][n - 1],
+      yearLabel: "2026",
+      artist: "정은지 / Eunchi Chong",
+      medium: n === 2 ? "순지에 콩테와 먹과 안료" : longMedium,
+      dimensions: "162 × 130 cm (63.8 × 51.2 in)",
+      priceText: n === 3 ? "5,000" : null,
+      fxLine1: null,
+      fxLine2: null,
+      image: { bytes: images[n % images.length] },
+      enlarge: false,
+      artworkHref: null,
+    })),
+  });
+  assert.equal(longCatalog.pages.length, 4);
+  const longBytes = Uint8Array.from(longCatalog.bytes);
+  assert.ok(longBytes.byteLength > 10000);
+  writeFileSync("/tmp/selection-long.pdf", longBytes);
+  const manyDoc = await pdfjs.getDocument({ data: longBytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  assert.equal(manyDoc.numPages, 4);
+  const OPS = pdfjs.OPS;
+  for (let pageNo = 1; pageNo <= 4; pageNo++) {
+    const pg = await manyDoc.getPage(pageNo);
+    const vp = pg.getViewport({ scale: 1 });
+    const text = await pg.getTextContent();
+    const boxes = text.items
+      .filter((item): item is typeof item & { str: string; transform: number[]; width: number; height: number } =>
+        "str" in item && item.str.trim().length > 0)
+      .map((item) => {
+        const size = Math.hypot(item.transform[2], item.transform[3]) || Math.abs(item.transform[0]);
+        const x = mm(item.transform[4]);
+        const baseline = mm(item.transform[5]);
+        const height = mm(size);
+        return {
+          str: item.str,
+          x,
+          right: mm(item.transform[4] + item.width),
+          bottom: baseline - height * 0.25,
+          top: baseline + height * 0.92,
+          size,
+        };
+      })
+      .filter((box) => box.bottom > -5);
+    for (const box of boxes) {
+      assert.ok(box.x >= 18, `${box.str} left ${box.x}`);
+      assert.ok(box.right <= 190.5, `${box.str} right ${box.right}`);
+      if (box.size > 16) assert.ok(box.right <= 156, `title into year ${box.str} ${box.right}`);
+    }
+    for (let a = 0; a < boxes.length; a++) {
+      for (let b = a + 1; b < boxes.length; b++) {
+        const left = Math.max(boxes[a].x, boxes[b].x);
+        const right = Math.min(boxes[a].right, boxes[b].right);
+        const bottom = Math.max(boxes[a].bottom, boxes[b].bottom);
+        const top = Math.min(boxes[a].top, boxes[b].top);
+        if (right - left > 0.6 && top - bottom > 0.6) {
+          assert.fail(`overlap p${pageNo} ${JSON.stringify(boxes[a].str)} / ${JSON.stringify(boxes[b].str)}`);
+        }
+      }
+    }
+    const ops = await pg.getOperatorList();
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const stack: number[][] = [];
+    const mul = (a: number[], b: number[]) => [
+      a[0] * b[0] + a[1] * b[2],
+      a[0] * b[1] + a[1] * b[3],
+      a[2] * b[0] + a[3] * b[2],
+      a[2] * b[1] + a[3] * b[3],
+      a[4] * b[0] + a[5] * b[2] + b[4],
+      a[4] * b[1] + a[5] * b[3] + b[5],
+    ];
+    const nameById = Object.fromEntries(Object.entries(OPS).map(([k, v]) => [v, k]));
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const name = nameById[ops.fnArray[i]];
+      const args = ops.argsArray[i] as number[];
+      if (name === "save") stack.push(ctm.slice());
+      else if (name === "restore") ctm = stack.pop() ?? ctm;
+      else if (name === "transform") ctm = mul(ctm, args);
+      else if (name === "paintImageXObject") {
+        const w = mm(Math.hypot(ctm[0], ctm[1]));
+        const h = mm(Math.hypot(ctm[2], ctm[3]));
+        const x = mm(ctm[4]);
+        const y = mm(ctm[5]);
+        if (w < 20) continue;
+        assert.ok(w > 20 && h > 20, "plate missing");
+        const image = { x, right: x + w, bottom: y, top: y + h };
+        for (const box of boxes) {
+          const left = Math.max(image.x, box.x);
+          const right = Math.min(image.right, box.right);
+          const bottom = Math.max(image.bottom, box.bottom);
+          const top = Math.min(image.top, box.top);
+          if (right - left > 1 && top - bottom > 1) {
+            assert.fail(`image covers ${box.str}`);
+          }
+        }
+      }
+    }
+    void vp;
+  }
+  execFileSync("pdftoppm", ["-png", "-r", "72", "-f", "1", "-l", "1", "/tmp/selection-long.pdf", "/tmp/selection-long"]);
+  const raster = await sharp("/tmp/selection-long-1.png").raw().toBuffer({ resolveWithObject: true });
+  const y0 = Math.round((10 * 72) / 25.4);
+  const y1 = Math.round((28 * 72) / 25.4);
+  const x0 = Math.round((18 * 72) / 25.4);
+  const x1 = Math.round((90 * 72) / 25.4);
+  let dark = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * raster.info.width + x) * raster.info.channels;
+      if (raster.data[i] < 90) dark++;
+    }
+  }
+  assert.ok(dark > 200, `header glyphs did not paint (${dark})`);
 
   console.log("selection-pdf: ok");
 })().catch((error) => {

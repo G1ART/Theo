@@ -120,8 +120,11 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
 }> {
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
-  const regular = await pdf.embedFont(input.regularFont, { subset: true });
-  const medium = await pdf.embedFont(input.mediumFont, { subset: true });
+  // pdf-lib's subsetter writes a cmap Poppler and Preview do not draw.
+  // Text still extracts, but most Hangul and Latin glyphs come out blank
+  // or as scattered marks. The files on disk are already a Korean subset.
+  const regular = await pdf.embedFont(input.regularFont, { subset: false });
+  const medium = await pdf.embedFont(input.mediumFont, { subset: false });
   const logo = await pdf.embedPng(input.logoPng);
   const pageSize = PAPERS[input.paper];
   const right = contentRightMm(pageSize.widthMm);
