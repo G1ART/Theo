@@ -1,8 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useT } from "@/lib/i18n/useT";
+import {
+  createSaveToBoardAutoClose,
+  shouldArmSaveToBoardAutoClose,
+} from "@/lib/boards/saveToBoardAutoClose";
 import { logBetaEventSync } from "@/lib/beta/logEvent";
 import {
   addArtworkToShortlist,
@@ -38,6 +42,11 @@ type Props = {
  * Because this is the discovery surface, all strings are now i18n'd and
  * duplicate-handling is symmetric for artworks AND exhibitions (previously
  * exhibitions silently re-inserted on repeat saves).
+ *
+ * A confirmed save shows "보드에 담았어요" and leaves the board row on
+ * "담음", which is the revert (click again to remove). The popup then
+ * closes itself after about two seconds. Revert, the close controls,
+ * and unmount cancel that timer. A failed save does not start it.
  */
 export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }: Props) {
   const { t } = useT();
@@ -50,6 +59,39 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
   const [createError, setCreateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // Bumped on close and unmount so an in-flight save cannot arm after the popup is gone.
+  const sessionRef = useRef(0);
+  const autoCloseRef = useRef(createSaveToBoardAutoClose());
+
+  useEffect(() => {
+    const autoClose = autoCloseRef.current;
+    return () => {
+      sessionRef.current += 1;
+      autoClose.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) return;
+    sessionRef.current += 1;
+    autoCloseRef.current.clear();
+  }, [open]);
+
+  const requestClose = useCallback(() => {
+    sessionRef.current += 1;
+    autoCloseRef.current.clear();
+    onCloseRef.current();
+  }, []);
+
+  const armCloseAfterSave = useCallback((session: number) => {
+    if (!shouldArmSaveToBoardAutoClose(true, session, sessionRef.current)) return;
+    autoCloseRef.current.arm(() => {
+      sessionRef.current += 1;
+      onCloseRef.current();
+    });
+  }, []);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -83,9 +125,15 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
 
   const handleToggle = useCallback(
     async (slId: string) => {
+      const session = sessionRef.current;
+      const reverting = savedIn.has(slId);
+      // Revert cancels the pending close before the remove runs. A new
+      // save also clears it so a slow request cannot be closed underneath,
+      // then a confirmed add starts one fresh timer.
+      autoCloseRef.current.clear();
       setBusy(slId);
       try {
-        if (savedIn.has(slId)) {
+        if (reverting) {
           // Already in this board — treat the click as "remove".
           let error: unknown = null;
           if (artworkId) {
@@ -120,6 +168,7 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
               shortlist_id: slId,
               ...(artworkId ? { artwork_id: artworkId } : { exhibition_id: exhibitionId }),
             });
+            armCloseAfterSave(session);
           } else {
             setToast(t("boards.save.failed"));
           }
@@ -128,12 +177,14 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
         setBusy(null);
       }
     },
-    [artworkId, exhibitionId, savedIn, t]
+    [artworkId, exhibitionId, savedIn, t, armCloseAfterSave]
   );
 
   const handleCreate = useCallback(async () => {
     const title = newTitle.trim();
     if (!title || creating) return;
+    const session = sessionRef.current;
+    autoCloseRef.current.clear();
     setCreating(true);
     setCreateError(null);
     const { data: sl, error } = await createShortlist(title, undefined, {
@@ -145,15 +196,18 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
       return;
     }
     setLists((prev) => [sl, ...prev]);
+    let added = false;
     if (artworkId) {
       const { error: addErr } = await addArtworkToShortlist(sl.id, artworkId);
       if (!addErr) {
+        added = true;
         setSavedIn((prev) => new Set(prev).add(sl.id));
         logBetaEventSync("shortlist_item_added", { shortlist_id: sl.id, artwork_id: artworkId });
       }
     } else if (exhibitionId) {
       const { error: addErr } = await addExhibitionToShortlist(sl.id, exhibitionId);
       if (!addErr) {
+        added = true;
         setSavedIn((prev) => new Set(prev).add(sl.id));
         logBetaEventSync("shortlist_item_added", {
           shortlist_id: sl.id,
@@ -164,7 +218,8 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
     setNewTitle("");
     setCreating(false);
     setToast(t("boards.save.success"));
-  }, [newTitle, creating, artworkId, exhibitionId, t]);
+    if (added) armCloseAfterSave(session);
+  }, [newTitle, creating, artworkId, exhibitionId, actingAsProfileId, t, armCloseAfterSave]);
 
   if (!open) return null;
 
@@ -172,7 +227,7 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
     <BodyPortal>
     <div
       className={`fixed inset-0 ${layer.scrim} flex items-center justify-center bg-black/30`}
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         className="mx-4 w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-5 shadow-xl"
@@ -186,7 +241,7 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="text-zinc-400 hover:text-zinc-600"
             aria-label={t("common.close") || "Close"}
           >
@@ -274,7 +329,7 @@ export function SaveToShortlistModal({ artworkId, exhibitionId, open, onClose }:
             <div className="mt-3 flex items-center justify-end">
               <Link
                 href="/my/shortlists"
-                onClick={onClose}
+                onClick={requestClose}
                 className="text-xs text-zinc-500 hover:text-zinc-800 hover:underline"
               >
                 {t("studio.sections.seeAll")} →
