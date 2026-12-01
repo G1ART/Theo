@@ -6,6 +6,20 @@ import sharp from "sharp";
 const root = process.cwd();
 
 (async () => {
+  const { messages } = await import("../src/lib/i18n/messages");
+  for (const locale of ["en", "ko"] as const) {
+    for (const [key, value] of Object.entries(messages[locale])) {
+      assert.equal(String(value).includes("작품선"), false, `${locale} ${key}`);
+    }
+  }
+  assert.equal(messages.ko["boards.pdf.open"], "셀렉션 PDF");
+  assert.equal(messages.ko["boards.pdf.title"], "셀렉션 PDF");
+  assert.equal(messages.ko["boards.pdf.issuePrice"], "이번 셀렉션의 USD 가격");
+  assert.equal(messages.en["boards.pdf.open"], "Export selection");
+  assert.equal(messages.en["boards.pdf.title"], "Selection PDF");
+  assert.equal(/artwork pdf/i.test(messages.en["boards.pdf.open"]), false);
+  assert.equal(/artwork pdf/i.test(messages.en["boards.pdf.title"]), false);
+
   const geometry = await import("../src/lib/selectionPdf/geometry");
   const money = await import("../src/lib/selectionPdf/money");
   const caption = await import("../src/lib/selectionPdf/caption");
@@ -183,8 +197,10 @@ const root = process.cwd();
   assert.equal(caption.originalTitle({ title: "Romance 2204", title_ko: "로맨스", title_en: "Romance 2204" }), "Romance 2204");
   assert.equal(caption.artistLine("현혜명", "Hei Myung Hyun").text, "현혜명 / Hei Myung Hyun");
   assert.equal(caption.artistLine("G1.ART", "G1.ART").text, "G1.ART");
-  assert.equal(caption.selectionPdfFilename("현혜명 작품선", "a4"), "현혜명_작품선_A4.pdf");
-  assert.equal(caption.selectionPdfFilename("현혜명 작품선", "letter"), "현혜명_작품선_US_Letter.pdf");
+  assert.equal(caption.selectionDisplayName("현혜명 작품선"), "현혜명 셀렉션");
+  assert.equal(caption.selectionPdfFilename("현혜명 작품선", "a4"), "현혜명_셀렉션_A4.pdf");
+  assert.equal(caption.selectionPdfFilename("현혜명 작품선", "letter"), "현혜명_셀렉션_US_Letter.pdf");
+  assert.equal(caption.selectionPdfFilename("현혜명 셀렉션", "a4").includes("작품선"), false);
   assert.equal(caption.artworkUrl("abc", "private"), null);
   assert.equal(caption.artworkUrl("abc", "public"), "https://www.withtheo.art/artwork/abc");
 
@@ -325,7 +341,7 @@ const root = process.cwd();
     assert.ok(found, value);
     return found;
   };
-  const title = find("현혜명 작품선");
+  const title = find("현혜명 셀렉션");
   assert.ok(Math.abs(title.x - 21) < 0.05);
   assert.ok(Math.abs(title.baseline - (297 - 15.2)) < 0.05);
   assert.ok(Math.abs(title.size - 13) < 0.05);
@@ -349,6 +365,7 @@ const root = process.cwd();
   assert.equal(pageNo.map((line) => line.str).join(""), "01 / 03");
   assert.ok(Math.abs(pageNo[pageNo.length - 1].right - 189) < 0.4);
   assert.equal(lines.some((line) => line.str.includes("999999")), false);
+  assert.equal(lines.some((line) => line.str.includes("작품선")), false);
 
   const annotations = await page.getAnnotations();
   const widget = annotations.find((item) => item.fieldName === "price_16026d51-08b0-4f7c-a607-9a66f65aa071");

@@ -290,8 +290,13 @@ function finite(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/** The feature name users see. 작품선 is not a term we show. */
+export function selectionDisplayName(value: string): string {
+  return value.split("작품선").join("셀렉션");
+}
+
 export function selectionPdfFilename(title: string, paper: "a4" | "letter"): string {
-  const base = title
+  const base = selectionDisplayName(title)
     .trim()
     .replace(/\s+/g, "_")
     .replace(/[\\/:*?"<>|]+/g, "")

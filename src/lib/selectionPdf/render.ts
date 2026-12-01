@@ -14,6 +14,7 @@ import {
   PRICE_LABEL,
   THEO_HOME,
   YEAR_LABEL,
+  selectionDisplayName,
 } from "./caption";
 import {
   BODY,
@@ -126,10 +127,14 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
   const right = contentRightMm(pageSize.widthMm);
   const half = (bodyMaxWidthMm(pageSize.widthMm) - 8) / 2;
 
-  const koLines = wrapLines(input.selectionKo, mmToPt(half), (value) => medium.widthOfTextAtSize(value, 13));
-  const enLines = wrapLines(input.selectionEn, mmToPt(half), (value) => regular.widthOfTextAtSize(value, 9.3));
-  const issuerKoLines = wrapLines(input.issuerKo, mmToPt(half), (value) => medium.widthOfTextAtSize(value, 13));
-  const issuerEnLines = wrapLines(input.issuerEn, mmToPt(half), (value) => regular.widthOfTextAtSize(value, 9.3));
+  const selectionKo = selectionDisplayName(input.selectionKo);
+  const selectionEn = selectionDisplayName(input.selectionEn);
+  const issuerKo = selectionDisplayName(input.issuerKo);
+  const issuerEn = selectionDisplayName(input.issuerEn);
+  const koLines = wrapLines(selectionKo, mmToPt(half), (value) => medium.widthOfTextAtSize(value, 13));
+  const enLines = wrapLines(selectionEn, mmToPt(half), (value) => regular.widthOfTextAtSize(value, 9.3));
+  const issuerKoLines = wrapLines(issuerKo, mmToPt(half), (value) => medium.widthOfTextAtSize(value, 13));
+  const issuerEnLines = wrapLines(issuerEn, mmToPt(half), (value) => regular.widthOfTextAtSize(value, 9.3));
   const header = headerMetrics(
     Math.max(koLines.length, issuerKoLines.length),
     Math.max(enLines.length, issuerEnLines.length),
@@ -241,7 +246,7 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       pageIndex: index,
     })),
   );
-  const title = input.selectionKo || input.selectionEn || "Theo Selection";
+  const title = selectionDisplayName(input.selectionKo || input.selectionEn || "Theo Selection");
   pdf.setTitle(title, { showInWindowTitleBar: true });
   pdf.setLanguage(input.language === "en" ? "en-US" : "ko-KR");
   pdf.setProducer("Theo");

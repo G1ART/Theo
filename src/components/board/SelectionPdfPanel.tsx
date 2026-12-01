@@ -5,6 +5,7 @@ import { useActingAs } from "@/context/ActingAsContext";
 import { useT } from "@/lib/i18n/useT";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { supabase } from "@/lib/supabase/client";
+import { selectionDisplayName } from "@/lib/selectionPdf/caption";
 import { sortWorks, type SortKey } from "@/lib/selectionPdf/order";
 
 type PlanWork = {
@@ -112,10 +113,11 @@ export function SelectionPdfPanel({
     setPlan(json);
     setOrder(json.works.map((work) => work.id));
     setChecked(new Set(json.works.filter((work) => work.available && work.hasImage).map((work) => work.id)));
-    setSelectionKo(json.selectionTitle && /[가-힣]/.test(json.selectionTitle) ? json.selectionTitle : "");
-    setSelectionEn(json.selectionTitle && !/[가-힣]/.test(json.selectionTitle) ? json.selectionTitle : "");
-    setIssuerKo(json.issuer.ko);
-    setIssuerEn(json.issuer.en);
+    const selectionTitle = selectionDisplayName(json.selectionTitle ?? "");
+    setSelectionKo(/[가-힣]/.test(selectionTitle) ? selectionTitle : "");
+    setSelectionEn(selectionTitle && !/[가-힣]/.test(selectionTitle) ? selectionTitle : "");
+    setIssuerKo(selectionDisplayName(json.issuer.ko));
+    setIssuerEn(selectionDisplayName(json.issuer.en));
     setSort("selection");
     setCaptions({});
     setPdfUrl((prev) => {
