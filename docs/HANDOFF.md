@@ -1,6 +1,21 @@
 # Abstract MVP — HANDOFF (Single Source of Truth)
 
-Last updated: 2026-11-29
+Last updated: 2026-12-01
+
+## 2026-12-01 — Safari 탭 아이콘, 흰 칸 없이 더 크게
+
+> **Supabase SQL:** 없음.
+>
+> **환경 변수 추가·변경 없음.**
+
+Safari 탭의 작은 흰 칸은 파비콘에 깔린 배경이었다. 탭 제목 글자 크기는 브라우저가 자른다.
+
+- `public/theo-logo.png`를 잉크 경계로 잘라 `src/app/favicon.ico`(16·32·48), `src/app/icon.png`(32), `src/app/apple-icon.png`(180)를 다시 만들었다. 배경은 투명.
+- 로고는 칸 너비의 약 88%, 높이의 약 60%를 채운다. 이전에는 너비 63%, 높이 44%였다. 형태는 같은 아치와 획이다.
+- 헤더·사이드바 로고 크기와 `public/theo-logo.png`는 그대로다.
+- iOS 홈 화면은 투명 칸을 검게 칠할 수 있다. 탭 아이콘은 Safari가 오래 캐시한다. 안 바뀌면 `withtheo.art/favicon.ico`를 직접 연 다음 탭을 새로 연다.
+
+**Verified:** 아이콘 픽셀(투명, 흰 픽셀 없음, 16·32·48·180). 타입스크립트는 아이콘만 바꿔 돌리지 않음.
 
 ## 2026-11-29 — 모바일 메인 피드 첫 화면
 
