@@ -37,6 +37,7 @@ import {
 } from "@/lib/supabase/shortlists";
 import { RoomVisibilityPill } from "@/components/visibility/RoomVisibilityPill";
 import { HangShortlistInSpaceCta } from "@/components/simulation/HangShortlistInSpaceCta";
+import { SelectionPdfPanel } from "@/components/board/SelectionPdfPanel";
 
 function ShortlistDetailContent() {
   const { t, locale } = useT();
@@ -282,6 +283,17 @@ function ShortlistDetailContent() {
       })()}
 
       {/* Share */}
+      <SelectionPdfPanel
+        shortlistId={id}
+        items={items.map((item) => ({
+          artworkId: item.artwork_id,
+          title: item.artwork
+            ? pickLocalizedArtworkTitle(item.artwork, locale) || item.artwork.title
+            : null,
+          imagePath: item.artwork?.image_path ?? null,
+        }))}
+      />
+
       <div data-tour="board-detail-share" className="mb-6 flex flex-wrap items-center gap-2">
         <button type="button" onClick={copyShareLink} className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50">
           {linkCopied ? t("boards.share.copied") : t("boards.share.copy")}

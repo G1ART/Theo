@@ -3,7 +3,13 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
-  serverExternalPackages: ["sharp", "cheerio"],
+  serverExternalPackages: ["sharp", "cheerio", "@pdf-lib/fontkit"],
+  outputFileTracingIncludes: {
+    "/api/shortlists/[id]/artwork-pdf": [
+      "./src/lib/selectionPdf/fonts/**",
+      "./public/theo-logo.png",
+    ],
+  },
   images: {
     // Next 16 treats localPatterns as a whitelist. Listing only the IR
     // proxy blocked `/theo-logo.png` (Header / TheoLoadingMark) on

@@ -2,6 +2,22 @@
 
 Last updated: 2026-12-01
 
+## 2026-12-01 — 셀렉션의 한영 작품선 PDF
+
+> **Supabase SQL:** 없음. 셀렉션·작품·가격 공개는 기존 `shortlists`, `artwork_cards.viewer_fields`를 그대로 읽는다.
+>
+> **환경 변수 추가·변경 없음.** 환율은 유럽중앙은행 공개 CSV를 발행 시점에 읽는다. 키는 없다.
+
+셀렉션 상세에서 작품만 골라 A4 또는 US Letter PDF 한 파일을 만든다. 전시는 쪽수에 넣지 않는다. 셀렉션의 담기·순서·공개는 그대로고, PDF 안의 순서는 저장하지 않는다.
+
+- 버튼은 셀렉션 상세의 공유 줄 위, `작품선 PDF` / `Export artwork PDF`다. `전체 작품`은 볼 수 있는 작품을 모두 체크한다. `작품 선택`은 체크를 비운 뒤 고르게 한다. 체크할 때마다 `N점 선택 · PDF N쪽`이 바뀌고, 0점이면 만들기가 꺼진다. 위·아래로 이번 파일의 순서만 바꾼다.
+- 한 작품 한 장. 머리말 한글 15.2mm·영문 20.8mm, 가로선 25.1mm, 작품명 기준선 아래에서 76mm, 가격 42.9mm, 쪽 번호 `01 / 03`은 예시 PDF의 글자 기준선과 같다. 도판은 예시의 세 픽셀(1610×2027, 1718×1711, 2160×1773)에서 같은 위치·크기다. Noto Sans KR Regular/Medium. 제목은 원제 한 번, 공개 작품은 `www.withtheo.art/artwork/…`로 연결된다.
+- 파일명은 `셀렉션명_A4.pdf` 또는 `셀렉션명_US_Letter.pdf`. 예시 운영 이름은 `현혜명_작품선_A4.pdf`다.
+- 공개된 USD·KRW만 인쇄한다. 편집자에게만 보이는 금액, 문의, 잠긴 가격은 본문·필드 기본값·메타데이터에 넣지 않고 빈 USD 칸을 둔다. 원화 병기는 기본 꺼짐. 켜면 발행일 직전 30일의 ECB 공통 고시일 평균이다. 2026-12-01 검산 5,000달러는 6,700,933원이다.
+- 가격을 작품 원장에 쓸 권한이 있는 사람만, 공개 금액이 없는 작품에 이번 PDF용 USD를 적을 수 있다. 그 값은 원장에 저장되지 않는다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/selection-pdf.test.ts`. `tests/size-display.test.ts`, `npx tsx --test src/lib/size/format.test.ts`, `tests/visibility-sql-contract.test.ts`, `tests/access-enforcement.test.ts`. 바꾼 파일 eslint 오류 없음(기존 페이지의 img·pathname 경고와 새 패널의 img 경고). 예시 PDF에서 읽은 기준선·도판 박스·라벨 폭(치수 값 시작 49.10mm, 연도 170.50mm, 1995 시작 179.67mm, 발행자 167.90mm)과 테스트가 같다. 로그인한 현혜명 셀렉션으로 파일을 내려받지는 못했다. Acrobat에서 빈 칸에 5,000.50을 저장해 다시 여는 조작, 실물 인쇄, 도판 sRGB 출력 인텐트는 하지 않았다.
+
 ## 2026-12-01 — Safari 탭 아이콘, 흰 칸 없이 더 크게
 
 > **Supabase SQL:** 없음.

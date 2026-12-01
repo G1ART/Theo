@@ -1,0 +1,609 @@
+import fontkit from "@pdf-lib/fontkit";
+import {
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFString,
+  rgb,
+  type PDFFont,
+  type PDFPage,
+} from "pdf-lib";
+import {
+  DIM_LABEL,
+  PRICE_LABEL,
+  THEO_HOME,
+  YEAR_LABEL,
+} from "./caption";
+import {
+  BODY,
+  BODY_STEP_MM,
+  FOOTER_BRAND_FROM_BOTTOM_MM,
+  FX_LINE1_FROM_BOTTOM_MM,
+  FX_LINE2_FROM_BOTTOM_MM,
+  FOOTER_RULE,
+  FOOTER_RULE_FROM_BOTTOM_MM,
+  FOOTER_RULE_PT,
+  FOOTER_TEXT_X_MM,
+  FOOTER_URL_FROM_BOTTOM_MM,
+  HEADER_ACCENT,
+  HEADER_ACCENT_MM,
+  HEADER_ACCENT_PT,
+  HEADER_RULE,
+  HEADER_RULE_PT,
+  INK,
+  LOGO_H_MM,
+  LOGO_W_MM,
+  LOGO_X_MM,
+  LOGO_Y_MM,
+  MARGIN_MM,
+  MUTED,
+  PAGE_NUM_FROM_BOTTOM_MM,
+  PAGE_NUM_TRACKING_PT,
+  PAPERS,
+  PRICE_FIELD_BELOW_MM,
+  PRICE_FIELD_GAP_MM,
+  PRICE_FIELD_H_MM,
+  PRICE_FIELD_W_MM,
+  PRICE_FROM_BOTTOM_MM,
+  PT_PER_MM,
+  TITLE_STEP_MM,
+  URL_TRACKING_PT,
+  bodyMaxWidthMm,
+  captionMetrics,
+  contentRightMm,
+  headerMetrics,
+  mmToPt,
+  pageLabel,
+  placeImage,
+  wrapLines,
+  type PaperId,
+} from "./geometry";
+
+const FOOTER_BRAND = "테오 셀렉션 / Theo Selection";
+const FOOTER_URL_TEXT = "withtheo.art";
+const FIELD_GLYPHS = "0123456789.,$₩원USD()/~≈-–—·: ";
+const DIM_GAP_MM = 3.2;
+
+export type SelectionPdfImage = {
+  bytes: Uint8Array;
+};
+
+export type SelectionPdfPageInput = {
+  id: string;
+  title: string;
+  yearLabel: string;
+  artist: string;
+  medium: string;
+  dimensions: string;
+  /** Null prints an empty USD field. */
+  priceText: string | null;
+  fxLine1: string | null;
+  fxLine2: string | null;
+  image: SelectionPdfImage;
+  enlarge: boolean;
+  artworkHref: string | null;
+};
+
+export type SelectionPdfInput = {
+  paper: PaperId;
+  selectionKo: string;
+  selectionEn: string;
+  issuerKo: string;
+  issuerEn: string;
+  issuerUrl: string | null;
+  works: SelectionPdfPageInput[];
+  regularFont: Uint8Array;
+  mediumFont: Uint8Array;
+  logoPng: Uint8Array;
+  language?: string;
+};
+
+export type RenderedPageInfo = {
+  id: string;
+  ppi: number;
+  suggestEnlarge: boolean;
+  tooTight: boolean;
+};
+
+export class SelectionImageError extends Error {
+  readonly code = "image" as const;
+  constructor(readonly workId: string) {
+    super("image");
+  }
+}
+
+export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
+  bytes: Uint8Array;
+  pages: RenderedPageInfo[];
+}> {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(fontkit);
+  const regular = await pdf.embedFont(input.regularFont, { subset: true });
+  const medium = await pdf.embedFont(input.mediumFont, { subset: true });
+  const logo = await pdf.embedPng(input.logoPng);
+  const pageSize = PAPERS[input.paper];
+  const right = contentRightMm(pageSize.widthMm);
+  const half = (bodyMaxWidthMm(pageSize.widthMm) - 8) / 2;
+
+  const koLines = wrapLines(input.selectionKo, mmToPt(half), (value) => medium.widthOfTextAtSize(value, 13));
+  const enLines = wrapLines(input.selectionEn, mmToPt(half), (value) => regular.widthOfTextAtSize(value, 9.3));
+  const issuerKoLines = wrapLines(input.issuerKo, mmToPt(half), (value) => medium.widthOfTextAtSize(value, 13));
+  const issuerEnLines = wrapLines(input.issuerEn, mmToPt(half), (value) => regular.widthOfTextAtSize(value, 9.3));
+  const header = headerMetrics(
+    Math.max(koLines.length, issuerKoLines.length),
+    Math.max(enLines.length, issuerEnLines.length),
+  );
+
+  const wrapped = input.works.map((work) => ({
+    work,
+    title: wrapLines(work.title, mmToPt(pageSize.widthMm - MARGIN_MM * 2 - 35), (value) =>
+      medium.widthOfTextAtSize(value, 18),
+    ),
+    artist: wrapLines(work.artist, mmToPt(bodyMaxWidthMm(pageSize.widthMm)), (value) =>
+      regular.widthOfTextAtSize(value, 10.4),
+    ),
+    medium: wrapLines(work.medium, mmToPt(bodyMaxWidthMm(pageSize.widthMm)), (value) =>
+      regular.widthOfTextAtSize(value, 10.05),
+    ),
+    dimensions: wrapLines(work.dimensions, mmToPt(bodyMaxWidthMm(pageSize.widthMm) - 40), (value) =>
+      regular.widthOfTextAtSize(value, 10.1),
+    ),
+  }));
+  const caption = captionMetrics({
+    title: Math.max(1, ...wrapped.map((row) => row.title.length)),
+    artist: Math.max(1, ...wrapped.map((row) => row.artist.length)),
+    medium: Math.max(1, ...wrapped.map((row) => row.medium.length)),
+    dimensions: Math.max(1, ...wrapped.map((row) => row.dimensions.length)),
+  });
+
+  const infos: RenderedPageInfo[] = [];
+  const total = input.works.length;
+  for (let index = 0; index < wrapped.length; index++) {
+    const row = wrapped[index];
+    const page = pdf.addPage([mmToPt(pageSize.widthMm), mmToPt(pageSize.heightMm)]);
+    drawHeader(page, {
+      koLines,
+      enLines,
+      issuerKoLines,
+      issuerEnLines,
+      header,
+      pageHeightMm: pageSize.heightMm,
+      right,
+      medium,
+      regular,
+      issuerUrl: input.issuerUrl,
+    });
+    let image;
+    try {
+      image = await embedPlate(pdf, row.work.image.bytes);
+    } catch {
+      throw new SelectionImageError(row.work.id);
+    }
+    const placed = placeImage({
+      pageWidthMm: pageSize.widthMm,
+      pageHeightMm: pageSize.heightMm,
+      srcW: image.width,
+      srcH: image.height,
+      imageTopFromTopMm: header.imageTopFromTop,
+      imageBottomFromBottomMm: caption.imageBottomFromBottom,
+      enlarge: row.work.enlarge,
+    });
+    if (!placed.tooTight && placed.wMm > 0) {
+      page.drawImage(image, {
+        x: mmToPt(placed.xMm),
+        y: mmToPt(placed.yMm),
+        width: mmToPt(placed.wMm),
+        height: mmToPt(placed.hMm),
+      });
+    }
+    infos.push({
+      id: row.work.id,
+      ppi: Math.round(placed.ppi),
+      suggestEnlarge: placed.suggestEnlarge,
+      tooTight: placed.tooTight,
+    });
+    drawCaption(page, pdf, {
+      row,
+      caption,
+      right,
+      medium,
+      regular,
+      artworkHref: row.work.artworkHref,
+      priceText: row.work.priceText,
+      fieldName: `price_${row.work.id}`,
+      fxLine1: row.work.fxLine1,
+      fxLine2: row.work.fxLine2,
+    });
+    drawFooter(page, {
+      pageHeightMm: pageSize.heightMm,
+      right,
+      logo,
+      medium,
+      regular,
+      label: pageLabel(index + 1, total),
+    });
+    if (index === 0) {
+      page.drawText(FIELD_GLYPHS, {
+        font: medium,
+        size: 1,
+        x: 0,
+        y: -30,
+        color: rgb(1, 1, 1),
+      });
+    }
+  }
+
+  addOutline(
+    pdf,
+    input.works.map((work, index) => ({
+      title: work.yearLabel ? `${work.title} · ${work.yearLabel}` : work.title,
+      pageIndex: index,
+    })),
+  );
+  const title = input.selectionKo || input.selectionEn || "Theo Selection";
+  pdf.setTitle(title, { showInWindowTitleBar: true });
+  pdf.setLanguage(input.language === "en" ? "en-US" : "ko-KR");
+  pdf.setProducer("Theo");
+  pdf.setCreator("Theo");
+  const bytes = await pdf.save();
+  return { bytes, pages: infos };
+}
+
+async function embedPlate(pdf: PDFDocument, bytes: Uint8Array) {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) return pdf.embedJpg(bytes);
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50) return pdf.embedPng(bytes);
+  throw new Error("image");
+}
+
+function drawHeader(
+  page: PDFPage,
+  input: {
+    koLines: string[];
+    enLines: string[];
+    issuerKoLines: string[];
+    issuerEnLines: string[];
+    header: ReturnType<typeof headerMetrics>;
+    pageHeightMm: number;
+    right: number;
+    medium: PDFFont;
+    regular: PDFFont;
+    issuerUrl: string | null;
+  },
+) {
+  const yOf = (fromTop: number) => mmToPt(input.pageHeightMm - fromTop);
+  input.koLines.forEach((line, index) => {
+    const fromTop = input.header.koFromTop[index];
+    if (fromTop == null || !line) return;
+    page.drawText(line, {
+      font: input.medium,
+      size: 13,
+      x: mmToPt(MARGIN_MM),
+      y: yOf(fromTop),
+      color: rgb(INK.r, INK.g, INK.b),
+    });
+  });
+  input.enLines.forEach((line, index) => {
+    const fromTop = input.header.enFromTop[index];
+    if (fromTop == null || !line) return;
+    page.drawText(line, {
+      font: input.regular,
+      size: 9.3,
+      x: mmToPt(MARGIN_MM),
+      y: yOf(fromTop),
+      color: rgb(MUTED.r, MUTED.g, MUTED.b),
+    });
+  });
+  let issuerLeft = input.right;
+  input.issuerKoLines.forEach((line, index) => {
+    const fromTop = input.header.koFromTop[index];
+    if (fromTop == null || !line) return;
+    issuerLeft = Math.min(issuerLeft, drawRight(page, line, input.medium, 13, input.right, yOf(fromTop), INK, 0));
+  });
+  input.issuerEnLines.forEach((line, index) => {
+    const fromTop = input.header.enFromTop[index];
+    if (fromTop == null || !line) return;
+    issuerLeft = Math.min(issuerLeft, drawRight(page, line, input.regular, 9.3, input.right, yOf(fromTop), MUTED, 0));
+  });
+  const ruleY = yOf(input.header.ruleFromTop);
+  page.drawLine({
+    start: { x: mmToPt(MARGIN_MM), y: ruleY },
+    end: { x: mmToPt(input.right), y: ruleY },
+    thickness: HEADER_RULE_PT,
+    color: rgb(HEADER_RULE.r, HEADER_RULE.g, HEADER_RULE.b),
+  });
+  page.drawLine({
+    start: { x: mmToPt(MARGIN_MM), y: ruleY },
+    end: { x: mmToPt(MARGIN_MM + HEADER_ACCENT_MM), y: ruleY },
+    thickness: HEADER_ACCENT_PT,
+    color: rgb(HEADER_ACCENT.r, HEADER_ACCENT.g, HEADER_ACCENT.b),
+  });
+  if (input.issuerUrl && issuerLeft < input.right) {
+    const top = input.header.koFromTop[0] - 4.2;
+    const lastEn = input.header.enFromTop[Math.max(0, input.issuerEnLines.length - 1)] ?? input.header.enFromTop[0];
+    const bottomFromTop = lastEn + 1.2;
+    addLink(page, mmToPt(issuerLeft), yOf(bottomFromTop), mmToPt(input.right - issuerLeft), mmToPt(bottomFromTop - top), input.issuerUrl);
+  }
+}
+
+function drawCaption(
+  page: PDFPage,
+  pdf: PDFDocument,
+  input: {
+    row: {
+      title: string[];
+      artist: string[];
+      medium: string[];
+      dimensions: string[];
+      work: SelectionPdfPageInput;
+    };
+    caption: ReturnType<typeof captionMetrics>;
+    right: number;
+    medium: PDFFont;
+    regular: PDFFont;
+    artworkHref: string | null;
+    priceText: string | null;
+    fieldName: string;
+    fxLine1: string | null;
+    fxLine2: string | null;
+  },
+) {
+  const y = (fromBottom: number) => mmToPt(fromBottom);
+  let titleWidth = 0;
+  input.row.title.forEach((line, index) => {
+    const baseline = input.caption.titleFromBottom - index * TITLE_STEP_MM;
+    page.drawText(line, {
+      font: input.medium,
+      size: 18,
+      x: mmToPt(MARGIN_MM),
+      y: y(baseline),
+      color: rgb(INK.r, INK.g, INK.b),
+    });
+    titleWidth = Math.max(titleWidth, input.medium.widthOfTextAtSize(line, 18));
+  });
+  drawRight(page, YEAR_LABEL, input.regular, 8, input.right, y(input.caption.yearLabelFromBottom), MUTED, 0);
+  if (input.row.work.yearLabel) {
+    drawRight(page, input.row.work.yearLabel, input.medium, 11.6, input.right, y(input.caption.yearValueFromBottom), INK, 0);
+  }
+  if (input.artworkHref && input.row.title.length > 0) {
+    const top = input.caption.titleFromBottom + 6.35;
+    const bottom = input.caption.titleFromBottom - (input.row.title.length - 1) * TITLE_STEP_MM - 1.06;
+    addLink(page, mmToPt(MARGIN_MM), y(bottom), titleWidth, mmToPt(top - bottom), input.artworkHref);
+  }
+  input.row.artist.forEach((line, index) => {
+    page.drawText(line, {
+      font: input.regular,
+      size: 10.4,
+      x: mmToPt(MARGIN_MM),
+      y: y(input.caption.artistFromBottom - index * BODY_STEP_MM),
+      color: rgb(INK.r, INK.g, INK.b),
+    });
+  });
+  input.row.medium.forEach((line, index) => {
+    page.drawText(line, {
+      font: input.regular,
+      size: 10.05,
+      x: mmToPt(MARGIN_MM),
+      y: y(input.caption.mediumFromBottom - index * BODY_STEP_MM),
+      color: rgb(BODY.r, BODY.g, BODY.b),
+    });
+  });
+  const dimBaseline = input.caption.dimensionsFromBottom;
+  page.drawText(DIM_LABEL, {
+    font: input.regular,
+    size: 8.65,
+    x: mmToPt(MARGIN_MM),
+    y: y(dimBaseline),
+    color: rgb(MUTED.r, MUTED.g, MUTED.b),
+  });
+  const dimX = MARGIN_MM + input.regular.widthOfTextAtSize(DIM_LABEL, 8.65) / PT_PER_MM + DIM_GAP_MM;
+  input.row.dimensions.forEach((line, index) => {
+    page.drawText(line, {
+      font: input.regular,
+      size: 10.1,
+      x: mmToPt(index === 0 ? dimX : MARGIN_MM),
+      y: y(dimBaseline - index * BODY_STEP_MM),
+      color: rgb(BODY.r, BODY.g, BODY.b),
+    });
+  });
+
+  page.drawText(PRICE_LABEL, {
+    font: input.medium,
+    size: 10.1,
+    x: mmToPt(MARGIN_MM),
+    y: y(PRICE_FROM_BOTTOM_MM),
+    color: rgb(BODY.r, BODY.g, BODY.b),
+  });
+  const labelEnd = MARGIN_MM + input.medium.widthOfTextAtSize(PRICE_LABEL, 10.1) / PT_PER_MM;
+  if (input.priceText) {
+    const splitAt = input.priceText.indexOf(" (");
+    const main = splitAt >= 0 ? input.priceText.slice(0, splitAt) : input.priceText;
+    const note = splitAt >= 0 ? input.priceText.slice(splitAt + 1) : "";
+    const mainX = labelEnd + 1.6;
+    page.drawText(main, {
+      font: input.medium,
+      size: 10.6,
+      x: mmToPt(mainX),
+      y: y(PRICE_FROM_BOTTOM_MM),
+      color: rgb(BODY.r, BODY.g, BODY.b),
+    });
+    if (note) {
+      const noteX = mainX + input.medium.widthOfTextAtSize(main, 10.6) / PT_PER_MM + 1.4;
+      page.drawText(note, {
+        font: input.regular,
+        size: 9.4,
+        x: mmToPt(noteX),
+        y: y(PRICE_FROM_BOTTOM_MM),
+        color: rgb(MUTED.r, MUTED.g, MUTED.b),
+      });
+    }
+  } else {
+    const field = pdf.getForm().createTextField(input.fieldName);
+    field.addToPage(page, {
+      x: mmToPt(labelEnd + PRICE_FIELD_GAP_MM),
+      y: mmToPt(PRICE_FROM_BOTTOM_MM - PRICE_FIELD_BELOW_MM),
+      width: mmToPt(PRICE_FIELD_W_MM),
+      height: mmToPt(PRICE_FIELD_H_MM),
+      borderWidth: 0,
+      font: input.medium,
+      textColor: rgb(BODY.r, BODY.g, BODY.b),
+    });
+    field.setFontSize(10.6);
+    field.updateAppearances(input.medium);
+  }
+  if (input.fxLine1) {
+    page.drawText(input.fxLine1, {
+      font: input.regular,
+      size: 8,
+      x: mmToPt(MARGIN_MM),
+      y: y(FX_LINE1_FROM_BOTTOM_MM),
+      color: rgb(MUTED.r, MUTED.g, MUTED.b),
+    });
+  }
+  if (input.fxLine2) {
+    page.drawText(input.fxLine2, {
+      font: input.regular,
+      size: 8,
+      x: mmToPt(MARGIN_MM),
+      y: y(FX_LINE2_FROM_BOTTOM_MM),
+      color: rgb(MUTED.r, MUTED.g, MUTED.b),
+    });
+  }
+}
+
+function drawFooter(
+  page: PDFPage,
+  input: {
+    pageHeightMm: number;
+    right: number;
+    logo: Awaited<ReturnType<PDFDocument["embedPng"]>>;
+    medium: PDFFont;
+    regular: PDFFont;
+    label: string;
+  },
+) {
+  const ruleY = mmToPt(FOOTER_RULE_FROM_BOTTOM_MM);
+  page.drawLine({
+    start: { x: mmToPt(MARGIN_MM), y: ruleY },
+    end: { x: mmToPt(input.right), y: ruleY },
+    thickness: FOOTER_RULE_PT,
+    color: rgb(FOOTER_RULE.r, FOOTER_RULE.g, FOOTER_RULE.b),
+  });
+  page.drawImage(input.logo, {
+    x: mmToPt(LOGO_X_MM),
+    y: mmToPt(LOGO_Y_MM),
+    width: mmToPt(LOGO_W_MM),
+    height: mmToPt(LOGO_H_MM),
+  });
+  page.drawText(FOOTER_BRAND, {
+    font: input.medium,
+    size: 8.2,
+    x: mmToPt(FOOTER_TEXT_X_MM),
+    y: mmToPt(FOOTER_BRAND_FROM_BOTTOM_MM),
+    color: rgb(BODY.r, BODY.g, BODY.b),
+  });
+  drawTracked(page, FOOTER_URL_TEXT, input.regular, 8, mmToPt(FOOTER_TEXT_X_MM), mmToPt(FOOTER_URL_FROM_BOTTOM_MM), MUTED, URL_TRACKING_PT);
+  const pageWidth = trackedWidth(input.label, input.medium, 10.6, PAGE_NUM_TRACKING_PT);
+  drawTracked(
+    page,
+    input.label,
+    input.medium,
+    10.6,
+    mmToPt(input.right) - pageWidth,
+    mmToPt(PAGE_NUM_FROM_BOTTOM_MM),
+    INK,
+    PAGE_NUM_TRACKING_PT,
+  );
+  const brandEnd = FOOTER_TEXT_X_MM + input.medium.widthOfTextAtSize(FOOTER_BRAND, 8.2) / PT_PER_MM;
+  const linkRight = Math.max(73, brandEnd + 1);
+  addLink(page, mmToPt(MARGIN_MM), mmToPt(9.5), mmToPt(linkRight - MARGIN_MM), mmToPt(19 - 9.5), THEO_HOME);
+}
+
+function drawRight(
+  page: PDFPage,
+  text: string,
+  font: PDFFont,
+  size: number,
+  rightMm: number,
+  y: number,
+  color: { r: number; g: number; b: number },
+  tracking: number,
+): number {
+  const width = trackedWidth(text, font, size, tracking);
+  const x = mmToPt(rightMm) - width;
+  drawTracked(page, text, font, size, x, y, color, tracking);
+  return x / PT_PER_MM;
+}
+
+function trackedWidth(text: string, font: PDFFont, size: number, tracking: number): number {
+  if (!tracking) return font.widthOfTextAtSize(text, size);
+  const chars = [...text];
+  let width = 0;
+  chars.forEach((ch, index) => {
+    width += font.widthOfTextAtSize(ch, size);
+    if (index < chars.length - 1) width += tracking;
+  });
+  return width;
+}
+
+function drawTracked(
+  page: PDFPage,
+  text: string,
+  font: PDFFont,
+  size: number,
+  x: number,
+  y: number,
+  color: { r: number; g: number; b: number },
+  tracking: number,
+) {
+  if (!tracking) {
+    page.drawText(text, { font, size, x, y, color: rgb(color.r, color.g, color.b) });
+    return;
+  }
+  let cursor = x;
+  for (const ch of text) {
+    page.drawText(ch, { font, size, x: cursor, y, color: rgb(color.r, color.g, color.b) });
+    cursor += font.widthOfTextAtSize(ch, size) + tracking;
+  }
+}
+
+function addLink(page: PDFPage, x: number, y: number, width: number, height: number, url: string) {
+  if (!(width > 0) || !(height > 0)) return;
+  const ctx = page.doc.context;
+  const annot = ctx.obj({
+    Type: "Annot",
+    Subtype: "Link",
+    Rect: [x, y, x + width, y + height],
+    Border: [0, 0, 0],
+    A: {
+      Type: "Action",
+      S: "URI",
+      URI: PDFString.of(url),
+    },
+  });
+  page.node.normalizedEntries().Annots.push(ctx.register(annot));
+}
+
+function addOutline(pdf: PDFDocument, items: { title: string; pageIndex: number }[]) {
+  if (items.length === 0) return;
+  const ctx = pdf.context;
+  const outlinesRef = ctx.nextRef();
+  const refs = items.map(() => ctx.nextRef());
+  items.forEach((item, index) => {
+    const dest = ctx.obj([pdf.getPage(item.pageIndex).ref, PDFName.of("Fit")]);
+    const dict = ctx.obj({});
+    dict.set(PDFName.of("Title"), PDFHexString.fromText(item.title));
+    dict.set(PDFName.of("Parent"), outlinesRef);
+    dict.set(PDFName.of("Dest"), dest);
+    if (index > 0) dict.set(PDFName.of("Prev"), refs[index - 1]);
+    if (index < items.length - 1) dict.set(PDFName.of("Next"), refs[index + 1]);
+    ctx.assign(refs[index], dict);
+  });
+  const outlines = ctx.obj({});
+  outlines.set(PDFName.of("Type"), PDFName.of("Outlines"));
+  outlines.set(PDFName.of("First"), refs[0]);
+  outlines.set(PDFName.of("Last"), refs[refs.length - 1]);
+  outlines.set(PDFName.of("Count"), PDFNumber.of(items.length));
+  ctx.assign(outlinesRef, outlines);
+  pdf.catalog.set(PDFName.of("Outlines"), outlinesRef);
+}
