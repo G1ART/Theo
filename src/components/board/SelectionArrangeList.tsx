@@ -121,14 +121,12 @@ export function SelectionArrangeList({
   canEdit,
   countLabel,
   noneLabel,
-  addLabel,
   deleteLabel,
   collapseLabel,
   expandLabel,
   upLabel,
   downLabel,
   onArrange,
-  onAddTheme,
   onRenameTheme,
   onDeleteTheme,
   renderLeading,
@@ -141,14 +139,12 @@ export function SelectionArrangeList({
   canEdit: boolean;
   countLabel: (count: number) => string;
   noneLabel: string;
-  addLabel: string;
   deleteLabel: string;
   collapseLabel: string;
   expandLabel: string;
   upLabel: string;
   downLabel: string;
   onArrange: (groups: Group[], themeIds: string[]) => void;
-  onAddTheme?: () => void;
   onRenameTheme?: (id: string, name: string) => void;
   onDeleteTheme?: (id: string) => void;
   renderLeading?: (row: ArrangeRow) => ReactNode;
@@ -506,7 +502,7 @@ export function SelectionArrangeList({
       >
         <button
           type="button"
-          className="w-4 text-left text-[11px] text-zinc-400"
+          className="flex h-8 w-8 shrink-0 items-center justify-center text-[22px] leading-none text-zinc-400"
           aria-expanded={open}
           aria-label={open ? collapseLabel : expandLabel}
           onClick={() => {
@@ -535,12 +531,12 @@ export function SelectionArrangeList({
               }
             }}
             onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
-            className="w-40 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-xs text-zinc-800 outline-none"
+            className="w-40 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-sm text-zinc-800 outline-none"
           />
         ) : theme && onRenameTheme ? (
           <button
             type="button"
-            className={`truncate text-xs ${receiving ? "text-zinc-900" : "text-zinc-700"}`}
+            className={`truncate text-sm ${receiving ? "text-zinc-900" : "text-zinc-700"}`}
             onClick={() => {
               setEditingId(theme.id);
               setDraft(theme.name);
@@ -549,7 +545,7 @@ export function SelectionArrangeList({
             {theme.name}
           </button>
         ) : (
-          <span className={`truncate text-xs ${receiving ? "text-zinc-800" : "text-zinc-500"}`}>{label}</span>
+          <span className={`truncate text-sm ${receiving ? "text-zinc-800" : "text-zinc-500"}`}>{label}</span>
         )}
         <span className="text-xs text-zinc-400">{countLabel(count)}</span>
         {theme && onDeleteTheme && count === 0 ? (
@@ -609,11 +605,6 @@ export function SelectionArrangeList({
 
   return (
     <div>
-      {onAddTheme && canEdit ? (
-        <button type="button" onClick={onAddTheme} className="mb-2 text-sm text-zinc-500 hover:text-zinc-800">
-          {addLabel}
-        </button>
-      ) : null}
       <div ref={listRef} className="relative" style={{ touchAction: "pan-y" }}>
         <div ref={lineRef} className="pointer-events-none absolute left-0 right-0 top-0 z-10 h-px bg-zinc-900 opacity-0" />
         {showBands ? (

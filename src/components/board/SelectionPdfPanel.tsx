@@ -474,7 +474,6 @@ export function SelectionPdfPanel({
                   canEdit
                   countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
                   noneLabel={t("boards.theme.none")}
-                  addLabel={t("boards.theme.add")}
                   deleteLabel={t("boards.theme.delete")}
                   collapseLabel={t("boards.theme.collapse")}
                   expandLabel={t("boards.theme.expand")}

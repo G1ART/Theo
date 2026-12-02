@@ -526,6 +526,8 @@ function ShortlistDetailContent() {
         onAdded={() => {
           void reloadItems();
         }}
+        addThemeLabel={t("boards.theme.add")}
+        onAddTheme={canArrange && items.length > 0 ? () => { void addTheme(); } : undefined}
       />
 
       {items.length === 0 ? (
@@ -551,14 +553,12 @@ function ShortlistDetailContent() {
             canEdit={canArrange}
             countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
             noneLabel={t("boards.theme.none")}
-            addLabel={t("boards.theme.add")}
             deleteLabel={t("boards.theme.delete")}
             collapseLabel={t("boards.theme.collapse")}
             expandLabel={t("boards.theme.expand")}
             upLabel={t("boards.pdf.up")}
             downLabel={t("boards.pdf.down")}
             onArrange={(groups, themeIds) => { void persistArrangement(groups, themeIds); }}
-            onAddTheme={canArrange ? () => { void addTheme(); } : undefined}
             onRenameTheme={canArrange ? (themeId, name) => { void renameTheme(themeId, name); } : undefined}
             onDeleteTheme={canArrange ? (themeId) => { void deleteTheme(themeId); } : undefined}
             renderTitle={(row) => {

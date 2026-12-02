@@ -40,12 +40,16 @@ export function SelectionAddWorks({
   editorIds,
   savedArtworkIds,
   onAdded,
+  onAddTheme,
+  addThemeLabel,
 }: {
   shortlistId: string;
   ownerId: string;
   editorIds: readonly string[];
   savedArtworkIds: readonly string[];
   onAdded: () => void;
+  onAddTheme?: () => void;
+  addThemeLabel?: string;
 }) {
   const { t, locale } = useT();
   const { actingAsProfileId } = useActingAs();
@@ -234,14 +238,25 @@ export function SelectionAddWorks({
 
   return (
     <section className="mb-6">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
-      >
-        {t("boards.addWorks.open")}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
+        >
+          {t("boards.addWorks.open")}
+        </button>
+        {onAddTheme && addThemeLabel ? (
+          <button
+            type="button"
+            onClick={onAddTheme}
+            className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
+          >
+            {addThemeLabel}
+          </button>
+        ) : null}
+      </div>
       {open ? (
         <div className="mt-3 rounded-xl border border-zinc-200 bg-white p-4">
           <div className="flex items-start justify-between gap-3">
