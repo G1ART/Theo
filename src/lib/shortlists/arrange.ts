@@ -443,6 +443,23 @@ export function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.every((id, index) => id === b[index]);
 }
 
+/**
+ * Multi-select drops after a move that included a chosen work and changed
+ * its place. A cancelled drag, or stepping a work that was not chosen,
+ * keeps the set.
+ */
+export function selectionAfterMove(
+  selected: readonly string[],
+  movedIds: readonly string[],
+  changed: boolean,
+): string[] {
+  if (!changed) return [...selected];
+  for (const id of movedIds) {
+    if (selected.includes(id)) return [];
+  }
+  return [...selected];
+}
+
 /** Trimmed theme title, capped at the column limit. Blank is empty. */
 export function canonicalThemeName(name: string): string {
   return name.trim().slice(0, 80);

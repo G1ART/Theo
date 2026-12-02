@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   dismissUnthemed,
   dropIntoTheme,
   moveBlockToGroup,
   moveThemeGroup,
   sameIds,
+  selectionAfterMove,
   showUnthemedBand,
   stepItem,
   themeNameDecision,
@@ -35,6 +36,11 @@ const HOLD_SLOP = 10;
 const DRAG_SLOP = 6;
 const STACK_LIMIT = 3;
 const STACK_STEP = 28;
+const THUMB_STYLE = { WebkitUserDrag: "none" } as CSSProperties;
+
+function preventNativeSelect(event: Event) {
+  event.preventDefault();
+}
 
 function interactiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("button, a, input, textarea, select, label"));
@@ -242,9 +248,22 @@ export function SelectionArrangeList({
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      document.removeEventListener("selectstart", preventNativeSelect);
       if (dragRef.current?.timer != null) window.clearTimeout(dragRef.current.timer);
       dragRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const block = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea")) return;
+      event.preventDefault();
+    };
+    list.addEventListener("selectstart", block);
+    return () => list.removeEventListener("selectstart", block);
   }, []);
 
   const hideLine = () => {
@@ -314,6 +333,14 @@ export function SelectionArrangeList({
     scrollRef.current = requestAnimationFrame(tick);
   };
 
+  const releaseSelection = (movedIds: readonly string[]) => {
+    const current = [...selectedRef.current];
+    const next = selectionAfterMove(current, movedIds, true);
+    if (sameIds(current, next)) return;
+    anchor.current = null;
+    setSelected(new Set(next));
+  };
+
   const commit = (active: string, overId: string, edge: "before" | "after") => {
     const currentGroups = visualGroups(rowsRef.current, themesRef.current);
     if (active.startsWith("theme:")) {
@@ -335,6 +362,7 @@ export function SelectionArrangeList({
         })();
     if (!next || groupsEqual(currentGroups, next)) return;
     onArrange(next, themeIdsOf(next));
+    releaseSelection(block);
   };
 
   const markReceive = (key: string | null) => {
@@ -385,6 +413,7 @@ export function SelectionArrangeList({
     window.removeEventListener("pointermove", stableMove.current);
     window.removeEventListener("pointerup", stableUp.current);
     window.removeEventListener("pointercancel", stableUp.current);
+    document.removeEventListener("selectstart", preventNativeSelect);
     hideLine();
     const preview = previewRef.current;
     if (preview) preview.style.opacity = "0";
@@ -409,6 +438,7 @@ export function SelectionArrangeList({
       if (dist < DRAG_SLOP) return;
       drag.active = true;
       skipClick.current = true;
+      window.getSelection()?.removeAllRanges();
       const currentGroups = visualGroups(rowsRef.current, themesRef.current);
       const currentRows = new Map(rowsRef.current.map((row) => [row.id, row]));
       setStack(drag.id.startsWith("theme:") ? null : clusterOf(currentGroups, currentRows, drag.id, selectedRef.current));
@@ -459,6 +489,7 @@ export function SelectionArrangeList({
     }
     dragRef.current = drag;
     pointerRef.current = { x: event.clientX, y: event.clientY };
+    document.addEventListener("selectstart", preventNativeSelect);
     window.addEventListener("pointermove", stableMove.current);
     window.addEventListener("pointerup", stableUp.current);
     window.addEventListener("pointercancel", stableUp.current);
@@ -491,6 +522,7 @@ export function SelectionArrangeList({
     const next = stepItem(groups, id, dir);
     if (groupsEqual(groups, next)) return;
     onArrange(next, themeIds);
+    releaseSelection([id]);
   };
 
   const saveName = (theme: ArrangeTheme) => {
@@ -597,7 +629,7 @@ export function SelectionArrangeList({
                 }
               }}
               onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
-              className="w-40 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-sm text-zinc-800 outline-none"
+              className="w-40 select-text border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-sm text-zinc-800 outline-none"
             />
           ) : canRename ? (
             <button
@@ -659,7 +691,7 @@ export function SelectionArrangeList({
         >
           {renderLeading?.(row)}
           <div data-drag-handle="" className="h-12 w-12 shrink-0 overflow-hidden rounded bg-zinc-100" style={{ touchAction: "none" }}>
-            {row.imageUrl ? <img src={row.imageUrl} alt="" draggable={false} className="h-full w-full object-cover" /> : null}
+            {row.imageUrl ? <img src={row.imageUrl} alt="" draggable={false} style={THUMB_STYLE} className="h-full w-full object-cover" /> : null}
           </div>
           <div className="min-w-0 flex-1">
             {renderTitle ? renderTitle(row) : <p className="truncate text-sm text-zinc-900">{row.title}</p>}
@@ -686,7 +718,12 @@ export function SelectionArrangeList({
 
   return (
     <div>
-      <div ref={listRef} className="relative" style={{ touchAction: "pan-y" }}>
+      <div
+        ref={listRef}
+        className="relative select-none"
+        style={{ touchAction: "pan-y", userSelect: "none", WebkitUserSelect: "none" }}
+        onDragStart={(event) => event.preventDefault()}
+      >
         <div ref={lineRef} className="pointer-events-none absolute left-0 right-0 top-0 z-10 h-px bg-zinc-900 opacity-0" />
         {showBands ? (
           groups.map((band) => {
@@ -723,7 +760,7 @@ export function SelectionArrangeList({
         ) : activeRow ? (
           <>
             <span className="h-8 w-8 shrink-0 overflow-hidden rounded bg-zinc-100">
-              {activeRow.imageUrl ? <img src={activeRow.imageUrl} alt="" draggable={false} className="h-full w-full object-cover" /> : null}
+              {activeRow.imageUrl ? <img src={activeRow.imageUrl} alt="" draggable={false} style={THUMB_STYLE} className="h-full w-full object-cover" /> : null}
             </span>
             <span className="truncate text-sm text-zinc-900">{activeRow.title}</span>
           </>
@@ -751,7 +788,7 @@ function DragCluster({
           className="absolute top-0 h-10 w-10 overflow-hidden rounded bg-zinc-100 ring-1 ring-white"
           style={{ left: index * STACK_STEP, zIndex: index + 1 }}
         >
-          {url ? <img src={url} alt="" draggable={false} className="h-full w-full object-cover" /> : null}
+          {url ? <img src={url} alt="" draggable={false} style={THUMB_STYLE} className="h-full w-full object-cover" /> : null}
         </span>
       ))}
       {total > urls.length ? (

@@ -393,6 +393,10 @@ const root = process.cwd();
     arrange.themePositionsFromGroups(source, []),
   );
 
+  assert.deepEqual(arrange.selectionAfterMove(["b", "d", "e"], ["b", "d"], true), []);
+  assert.deepEqual(arrange.selectionAfterMove(["b", "d"], ["b", "d"], false), ["b", "d"]);
+  assert.deepEqual(arrange.selectionAfterMove(["b", "d"], ["a"], true), ["b", "d"]);
+
   console.log("selection-arrange: ok");
 })().catch((error) => {
   console.error(error);
