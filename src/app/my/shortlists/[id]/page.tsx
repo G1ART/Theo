@@ -18,6 +18,7 @@ import {
   pickLocalizedTitle,
 } from "@/lib/i18n/pickLocalized";
 import { formatDisplayName } from "@/lib/identity/format";
+import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { logBetaEventSync } from "@/lib/beta/logEvent";
 import {
@@ -412,7 +413,7 @@ function ShortlistDetailContent() {
                   <div className="aspect-square overflow-hidden rounded bg-zinc-100">
                     {item.artwork.image_path ? (
                       <img
-                        src={getArtworkImageUrl(item.artwork.image_path, "thumb")}
+                        src={getArtworkImageUrl(item.artwork.image_path, SELECTION_SCREEN_VARIANT)}
                         alt={artworkTitle ?? ""}
                         className="h-full w-full object-cover"
                       />

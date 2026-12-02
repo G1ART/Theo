@@ -6,6 +6,7 @@ import { useT } from "@/lib/i18n/useT";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { supabase } from "@/lib/supabase/client";
 import { selectionDisplayName } from "@/lib/selectionPdf/caption";
+import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
 import { sortWorks, type SortKey } from "@/lib/selectionPdf/order";
 
 type PlanWork = {
@@ -388,7 +389,7 @@ export function SelectionPdfPanel({
                         }}
                       />
                       <div className="h-12 w-12 shrink-0 overflow-hidden rounded bg-zinc-100">
-                        {thumb ? <img src={getArtworkImageUrl(thumb, "thumb")} alt="" className="h-full w-full object-cover" /> : null}
+                        {thumb ? <img src={getArtworkImageUrl(thumb, SELECTION_SCREEN_VARIANT)} alt="" className="h-full w-full object-cover" /> : null}
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm text-zinc-900">{work.title || t("boards.unavailableWork")}</p>

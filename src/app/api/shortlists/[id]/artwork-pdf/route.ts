@@ -1,6 +1,5 @@
 import { createHash } from "crypto";
 import { NextResponse } from "next/server";
-import sharp from "sharp";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   canDownloadArtwork,
@@ -28,15 +27,17 @@ import {
   printPrice,
   type ShareablePrice,
 } from "@/lib/selectionPdf/money";
+import { SELECTION_PDF_MAX_WORKS, printPlacementEnlarge } from "@/lib/selectionPdf/imageTargets";
+import { loadSelectionPrintImages } from "@/lib/selectionPdf/images";
 import { resolveArtworkIds, revisionPayload } from "@/lib/selectionPdf/order";
 import { renderSelectionPdf, SelectionImageError, type SelectionPdfPageInput } from "@/lib/selectionPdf/render";
 import { readFile } from "fs/promises";
 import path from "path";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
-const MAX_WORKS = 200;
+const MAX_WORKS = SELECTION_PDF_MAX_WORKS;
 const PAGE = 200;
 
 type CaptionPatch = {
@@ -274,13 +275,6 @@ function pageInput(
   };
 }
 
-async function embeddable(bytes: Uint8Array): Promise<Uint8Array> {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) return bytes;
-  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50) return bytes;
-  const jpeg = await sharp(bytes).rotate().jpeg({ quality: 90 }).toBuffer();
-  return new Uint8Array(jpeg);
-}
-
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireUserFromRequest(req);
   if (!auth.ok) return auth.response;
@@ -461,27 +455,34 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       const enc = new TextEncoder();
       const send = (value: unknown) => controller.enqueue(enc.encode(`${JSON.stringify(value)}\n`));
       try {
-        const images = new Map<string, Uint8Array>();
-        let done = 0;
-        send({ type: "progress", done, total: chosen.length });
-        const failed: { work: PlanWork | null } = { work: null };
-        await pool(chosen, 4, async (work) => {
-          if (failed.work) return;
-          const { data, error } = await auth.supabase.storage.from("artworks").download(work.imagePath);
-          if (error || !data) {
-            failed.work = work;
-            return;
-          }
-          images.set(work.id, await embeddable(new Uint8Array(await data.arrayBuffer())));
-          done += 1;
-          send({ type: "progress", done, total: chosen.length, id: work.id, title: work.title });
-        });
-        if (failed.work) {
-          send({ type: "error", code: "image", id: failed.work.id, title: failed.work.title });
+        send({ type: "progress", done: 0, total: chosen.length });
+        const loaded = await loadSelectionPrintImages(
+          chosen,
+          paper,
+          async ({ path: objectPath, transform, signal }) => {
+            const { data, error } = await auth.supabase.storage.from("artworks").download(
+              objectPath,
+              { transform },
+              { signal },
+            );
+            if (error || !data) throw new Error("image");
+            return new Uint8Array(await data.arrayBuffer());
+          },
+          {
+            onProgress: (done, total, id) => {
+              const work = chosen.find((row) => row.id === id);
+              send({ type: "progress", done, total, id, title: work?.title });
+            },
+          },
+        );
+        if (!loaded.ok) {
+          const work = chosen.find((row) => row.id === loaded.id);
+          send({ type: "error", code: "image", id: loaded.id, title: work?.title });
           controller.close();
           return;
         }
-        const pages: SelectionPdfPageInput[] = chosen.map((work) => {
+        const pages: SelectionPdfPageInput[] = chosen.map((work, index) => {
+          const plate = loaded.images[index];
           const printed = printPrice({
             shareable: shareableOf(work),
             includeKrw,
@@ -495,8 +496,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
             printed.text,
             printed.fx?.line1 ?? null,
             printed.fx?.line2 ?? null,
-            enlarge.has(work.id),
-            images.get(work.id)!,
+            printPlacementEnlarge(enlarge.has(work.id), plate.width, plate.height, paper),
+            plate.bytes,
           );
         });
         const font = await assets();
@@ -540,14 +541,3 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   });
 }
 
-async function pool<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const index = cursor;
-      cursor += 1;
-      await fn(items[index]);
-    }
-  });
-  await Promise.all(workers);
-}

@@ -540,6 +540,235 @@ const root = process.cwd();
   }
   assert.ok(dark > 200, `header glyphs did not paint (${dark})`);
 
+  const imagePlan = await import("../src/lib/selectionPdf/images");
+  const imageTargets = await import("../src/lib/selectionPdf/imageTargets");
+
+  assert.ok(imageTargets.PDF_IMAGE_CONCURRENCY >= 4 && imageTargets.PDF_IMAGE_CONCURRENCY <= 8);
+  assert.equal(imageTargets.clampImageConcurrency(1), 4);
+  assert.equal(imageTargets.clampImageConcurrency(6), 6);
+  assert.equal(imageTargets.clampImageConcurrency(100), 8);
+  assert.ok(imageTargets.SELECTION_PDF_MAX_WORKS >= 250);
+  assert.equal(imageTargets.SELECTION_SCREEN_VARIANT, "thumb");
+  assert.equal(imageTargets.screenImageTransform().width, 400);
+  assert.equal(imageTargets.screenImageTransform().height, 400);
+  assert.equal(imageTargets.screenImageTransform().quality, 70);
+
+  for (const paper of ["a4", "letter"] as const) {
+    const box = imageTargets.printPlatePixels(paper);
+    const slot = geometry.plateMm(paper);
+    const dpiW = box.width / (slot.width / 25.4);
+    const dpiH = box.height / (slot.height / 25.4);
+    assert.ok(dpiW >= 150 && dpiW <= 200, `${paper} width dpi ${dpiW}`);
+    assert.ok(dpiH >= 150 && dpiH <= 200, `${paper} height dpi ${dpiH}`);
+    assert.ok(box.width > imageTargets.screenImageTransform().width);
+    assert.ok(box.height > imageTargets.screenImageTransform().height);
+  }
+
+  const screenUrl = imageTargets.selectionImageUrl({
+    supabaseUrl: "https://proj.supabase.co",
+    objectPath: "works/display.jpg",
+    use: "screen",
+  });
+  const printUrl = imageTargets.selectionImageUrl({
+    supabaseUrl: "https://proj.supabase.co",
+    objectPath: "works/display.jpg",
+    use: "print",
+    paper: "a4",
+  });
+  const screenParams = new URL(screenUrl).searchParams;
+  const printParams = new URL(printUrl).searchParams;
+  assert.equal(screenUrl.includes("/storage/v1/object/"), false);
+  assert.equal(printUrl.includes("/storage/v1/object/"), false);
+  assert.ok(screenUrl.includes("/storage/v1/render/image/public/artworks/works/display.jpg"));
+  assert.ok(printUrl.includes("/storage/v1/render/image/authenticated/artworks/works/display.jpg"));
+  assert.equal(screenParams.get("width"), "400");
+  assert.equal(screenParams.get("height"), "400");
+  assert.equal(screenParams.get("quality"), "70");
+  assert.equal(printParams.get("width"), String(imageTargets.printImageTransform("a4").width));
+  assert.equal(printParams.get("height"), String(imageTargets.printImageTransform("a4").height));
+  assert.notEqual(printParams.get("width"), screenParams.get("width"));
+  assert.ok(Number(printParams.get("quality")) > Number(screenParams.get("quality")));
+
+  const artworksSrc = readFileSync(path.join(root, "src/lib/supabase/artworks.ts"), "utf8");
+  assert.match(artworksSrc, /thumb:\s*\{\s*width:\s*400,\s*height:\s*400,\s*quality:\s*70\s*\}/);
+  const pageSrc = readFileSync(path.join(root, "src/app/my/shortlists/[id]/page.tsx"), "utf8");
+  const panelSrc = readFileSync(path.join(root, "src/components/board/SelectionPdfPanel.tsx"), "utf8");
+  assert.ok(pageSrc.includes("SELECTION_SCREEN_VARIANT"));
+  assert.ok(panelSrc.includes("SELECTION_SCREEN_VARIANT"));
+  assert.equal(pageSrc.includes("loadSelectionPrintImages"), false);
+  assert.equal(panelSrc.includes("loadSelectionPrintImages"), false);
+  const routeSrc = readFileSync(path.join(root, "src/app/api/shortlists/[id]/artwork-pdf/route.ts"), "utf8");
+  const modeGate = routeSrc.indexOf('body.mode !== "pdf"');
+  const loadAt = routeSrc.indexOf("await loadSelectionPrintImages");
+  assert.ok(modeGate > 0 && loadAt > modeGate);
+  assert.equal(routeSrc.includes(".download(work.imagePath)"), false);
+  assert.ok(routeSrc.includes("{ transform }"));
+  assert.ok(routeSrc.includes("printPlacementEnlarge"));
+  assert.equal(routeSrc.includes("subset: true"), false);
+
+  const solid = async (width: number, height: number, color: { r: number; g: number; b: number }) =>
+    new Uint8Array(await sharp({
+      create: { width, height, channels: 3, background: color },
+    }).jpeg({ quality: 80 }).toBuffer());
+  const tiny = await solid(32, 24, { r: 180, g: 160, b: 140 });
+
+  let releaseFirst: () => void = () => {};
+  const holdFirst = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const orderedPromise = imagePlan.loadSelectionPrintImages(
+    [
+      { id: "a", imagePath: "works/a.jpg" },
+      { id: "b", imagePath: "works/b.jpg" },
+      { id: "c", imagePath: "works/c.jpg" },
+    ],
+    "a4",
+    async ({ id, transform, signal }) => {
+      assert.equal(transform.width, imageTargets.printImageTransform("a4").width);
+      assert.ok(transform.width > imageTargets.screenImageTransform().width);
+      assert.equal(transform.resize, "contain");
+      if (id === "a") {
+        await new Promise<void>((resolve, reject) => {
+          holdFirst.then(() => resolve());
+          signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        });
+      }
+      const color = id === "a"
+        ? { r: 220, g: 10, b: 10 }
+        : id === "b"
+          ? { r: 10, g: 200, b: 10 }
+          : { r: 10, g: 10, b: 220 };
+      return solid(40, 30, color);
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  releaseFirst();
+  const orderedPlates = await orderedPromise;
+  assert.equal(orderedPlates.ok, true);
+  if (orderedPlates.ok) {
+    assert.deepEqual(orderedPlates.images.map((image) => image.width), [40, 40, 40]);
+    const channel = async (bytes: Uint8Array) => {
+      const raw = await sharp(bytes).raw().toBuffer();
+      return [raw[0], raw[1], raw[2]];
+    };
+    const red = await channel(orderedPlates.images[0].bytes);
+    const green = await channel(orderedPlates.images[1].bytes);
+    const blue = await channel(orderedPlates.images[2].bytes);
+    assert.ok(red[0] > red[1] && red[0] > red[2]);
+    assert.ok(green[1] > green[0] && green[1] > green[2]);
+    assert.ok(blue[2] > blue[0] && blue[2] > blue[1]);
+  }
+
+  let active = 0;
+  let maxActive = 0;
+  let releasePool: () => void = () => {};
+  const poolGate = new Promise<void>((resolve) => {
+    releasePool = resolve;
+  });
+  const pooled = imagePlan.loadSelectionPrintImages(
+    Array.from({ length: 12 }, (_, index) => ({ id: `w${index}`, imagePath: `works/${index}.jpg` })),
+    "a4",
+    async ({ signal }) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          poolGate.then(() => resolve());
+          signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        });
+      } finally {
+        active -= 1;
+      }
+      return tiny;
+    },
+    { limit: 100 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(maxActive, 8);
+  releasePool();
+  const pooledResult = await pooled;
+  assert.equal(pooledResult.ok, true);
+  if (pooledResult.ok) assert.equal(pooledResult.images.length, 12);
+
+  const startedFail = Date.now();
+  const failedOne = await imagePlan.loadSelectionPrintImages(
+    [
+      { id: "ok", imagePath: "works/ok.jpg" },
+      { id: "hang", imagePath: "works/hang.jpg" },
+      { id: "later", imagePath: "works/later.jpg" },
+    ],
+    "a4",
+    async ({ id, signal }) => {
+      if (id === "hang") throw new Error("decode");
+      if (id === "later") {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 5_000);
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(new DOMException("aborted", "AbortError"));
+          }, { once: true });
+        });
+      }
+      return tiny;
+    },
+  );
+  assert.equal(failedOne.ok, false);
+  if (!failedOne.ok) assert.equal(failedOne.id, "hang");
+  assert.ok(Date.now() - startedFail < 1500, `failure waited ${Date.now() - startedFail}ms`);
+
+  const startedTimeout = Date.now();
+  const timedOut = await imagePlan.loadSelectionPrintImages(
+    [
+      { id: "stuck", imagePath: "works/stuck.jpg" },
+      { id: "next", imagePath: "works/next.jpg" },
+    ],
+    "a4",
+    ({ signal }) => new Promise<Uint8Array>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    }),
+    { timeoutMs: 80 },
+  );
+  assert.equal(timedOut.ok, false);
+  assert.ok(Date.now() - startedTimeout < 1500, `timeout waited ${Date.now() - startedTimeout}ms`);
+
+  const source = await solid(3200, 4000, { r: 90, g: 110, b: 140 });
+  const fitted = await imagePlan.fitPrintPlate(source, "a4");
+  const printBox = imageTargets.printPlatePixels("a4");
+  assert.ok(fitted.width <= printBox.width);
+  assert.ok(fitted.height <= printBox.height);
+  assert.ok(fitted.width < 3200 && fitted.height < 4000);
+  assert.equal(fitted.bytes[0], 0xff);
+  assert.equal(fitted.bytes[1], 0xd8);
+  assert.equal(imageTargets.plateFillsSlot(fitted.width, fitted.height, "a4"), true);
+  const highRes = geometry.placeImage({
+    pageWidthMm: 210,
+    pageHeightMm: 297,
+    srcW: 3200,
+    srcH: 4000,
+    imageTopFromTopMm: 35,
+    imageBottomFromBottomMm: 89.8,
+    enlarge: false,
+  });
+  const printedPlacement = geometry.placeImage({
+    pageWidthMm: 210,
+    pageHeightMm: 297,
+    srcW: fitted.width,
+    srcH: fitted.height,
+    imageTopFromTopMm: 35,
+    imageBottomFromBottomMm: 89.8,
+    enlarge: imageTargets.printPlacementEnlarge(false, fitted.width, fitted.height, "a4"),
+  });
+  assert.ok(Math.abs(printedPlacement.wMm - highRes.wMm) < 0.2);
+  assert.ok(Math.abs(printedPlacement.hMm - highRes.hMm) < 0.2);
+  assert.ok(printedPlacement.ppi >= 150 && printedPlacement.ppi <= 200, `printed ppi ${printedPlacement.ppi}`);
+
+  const small = await imagePlan.fitPrintPlate(await solid(400, 300, { r: 20, g: 20, b: 20 }), "a4");
+  assert.equal(small.width, 400);
+  assert.equal(small.height, 300);
+  assert.equal(imageTargets.plateFillsSlot(small.width, small.height, "a4"), false);
+  assert.equal(imageTargets.printPlacementEnlarge(false, small.width, small.height, "a4"), false);
+  assert.equal(imageTargets.printPlacementEnlarge(true, small.width, small.height, "a4"), true);
+
   console.log("selection-pdf: ok");
 })().catch((error) => {
   console.error(error);
