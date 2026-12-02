@@ -3,6 +3,13 @@ import { buildIlikeClauses, recordMatchesQuery } from "@/lib/search/matchText";
 import { looseInitialQuery } from "@/lib/search/romanize";
 import { recordUsageEvent } from "@/lib/metering";
 import { USAGE_KEYS } from "@/lib/metering/usageKeys";
+import {
+  decideSelectionAppend,
+  isSelectionWriteForbidden,
+  isUniqueArtworkConflict,
+  selectionAppendAllowed,
+  type SelectionAppendAccess,
+} from "@/lib/shortlists/appendArtworks";
 
 export type ShortlistRow = {
   id: string;
@@ -220,28 +227,187 @@ export async function listShortlistItems(
   return { data: rows, error: null };
 }
 
+export type SelectionAppendResult = {
+  added: number;
+  addedIds: string[];
+  skippedIds: string[];
+  error: unknown;
+  reason: "ok" | "empty" | "forbidden" | "already" | "failed";
+};
+
+type SelectionInsertRow = {
+  shortlist_id: string;
+  artwork_id: string;
+  note: string | null;
+  position: number;
+};
+
+async function insertSelectionRows(
+  rows: SelectionInsertRow[],
+): Promise<Pick<SelectionAppendResult, "addedIds" | "skippedIds" | "error" | "reason">> {
+  const { error } = await supabase.from("shortlist_items").insert(rows);
+  if (!error) {
+    return {
+      addedIds: rows.map((row) => row.artwork_id),
+      skippedIds: [],
+      error: null,
+      reason: "ok",
+    };
+  }
+  if (isSelectionWriteForbidden(error)) {
+    return { addedIds: [], skippedIds: [], error, reason: "forbidden" };
+  }
+  if (!isUniqueArtworkConflict(error) || rows.length === 1) {
+    if (isUniqueArtworkConflict(error)) {
+      return {
+        addedIds: [],
+        skippedIds: rows.map((row) => row.artwork_id),
+        error,
+        reason: "already",
+      };
+    }
+    return { addedIds: [], skippedIds: [], error, reason: "failed" };
+  }
+
+  const addedIds: string[] = [];
+  const skippedIds: string[] = [];
+  for (const row of rows) {
+    const { error: oneError } = await supabase.from("shortlist_items").insert(row);
+    if (!oneError) {
+      addedIds.push(row.artwork_id);
+      continue;
+    }
+    if (isUniqueArtworkConflict(oneError)) {
+      skippedIds.push(row.artwork_id);
+      continue;
+    }
+    if (isSelectionWriteForbidden(oneError)) {
+      return {
+        addedIds,
+        skippedIds,
+        error: oneError,
+        reason: addedIds.length > 0 ? "failed" : "forbidden",
+      };
+    }
+    return { addedIds, skippedIds, error: oneError, reason: "failed" };
+  }
+  if (addedIds.length === 0) {
+    return { addedIds, skippedIds, error: null, reason: "already" };
+  }
+  return { addedIds, skippedIds, error: null, reason: "ok" };
+}
+
+async function noteSelectionAppend(shortlistId: string, addedIds: string[]): Promise<void> {
+  if (addedIds.length === 0) return;
+  await supabase
+    .from("shortlists")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", shortlistId);
+  await Promise.all(
+    addedIds.map((artworkId) =>
+      recordUsageEvent({
+        key: USAGE_KEYS.BOARD_SAVED_ARTWORK,
+        featureKey: "board.pro_create",
+        metadata: { shortlist_id: shortlistId, artwork_id: artworkId },
+      }),
+    ),
+  );
+}
+
+/**
+ * Append works to the end of a selection, in the given order.
+ * `access` is the client gate (owner, editor, or the owner being acted as).
+ * RLS still rejects everyone else, and `uq_shortlist_artwork` rejects a
+ * second copy of the same work.
+ */
+export async function addArtworksToShortlist(
+  shortlistId: string,
+  artworkIds: string[],
+  options?: {
+    note?: string | null;
+    access?: Omit<SelectionAppendAccess, "actorId">;
+  },
+): Promise<SelectionAppendResult> {
+  let access: SelectionAppendAccess | null = null;
+  if (options?.access) {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    access = { ...options.access, actorId: session?.user?.id ?? null };
+    if (!selectionAppendAllowed(access)) {
+      return { added: 0, addedIds: [], skippedIds: [], error: null, reason: "forbidden" };
+    }
+  }
+
+  const { data: existingRows, error: readError } = await supabase
+    .from("shortlist_items")
+    .select("artwork_id, position")
+    .eq("shortlist_id", shortlistId);
+  if (readError) {
+    return {
+      added: 0,
+      addedIds: [],
+      skippedIds: [],
+      error: readError,
+      reason: isSelectionWriteForbidden(readError) ? "forbidden" : "failed",
+    };
+  }
+
+  const decision = decideSelectionAppend({
+    access,
+    existing: (existingRows ?? []).map((row) => {
+      const record = row as { artwork_id?: string | null; position?: number | string | null };
+      return {
+        artworkId: record.artwork_id ?? null,
+        position: Number(record.position),
+      };
+    }),
+    requestedIds: artworkIds,
+  });
+  if (!decision.ok) {
+    return {
+      added: 0,
+      addedIds: [],
+      skippedIds: decision.skippedIds,
+      error: null,
+      reason: decision.reason,
+    };
+  }
+
+  const inserted = await insertSelectionRows(
+    decision.rows.map((row) => ({
+      shortlist_id: shortlistId,
+      artwork_id: row.artworkId,
+      note: options?.note ?? null,
+      position: row.position,
+    })),
+  );
+  const skippedIds = [...decision.skippedIds, ...inserted.skippedIds];
+  if (inserted.addedIds.length > 0) {
+    await noteSelectionAppend(shortlistId, inserted.addedIds);
+  }
+  return {
+    added: inserted.addedIds.length,
+    addedIds: inserted.addedIds,
+    skippedIds,
+    error: inserted.error,
+    reason: inserted.reason,
+  };
+}
+
 export async function addArtworkToShortlist(
   shortlistId: string,
   artworkId: string,
   note?: string
 ): Promise<{ error: unknown }> {
-  const { error } = await supabase.from("shortlist_items").insert({
-    shortlist_id: shortlistId,
-    artwork_id: artworkId,
+  const result = await addArtworksToShortlist(shortlistId, [artworkId], {
     note: note ?? null,
   });
-  if (!error) {
-    await supabase
-      .from("shortlists")
-      .update({ updated_at: new Date().toISOString() })
-      .eq("id", shortlistId);
-    await recordUsageEvent({
-      key: USAGE_KEYS.BOARD_SAVED_ARTWORK,
-      featureKey: "board.pro_create",
-      metadata: { shortlist_id: shortlistId, artwork_id: artworkId },
-    });
+  if (result.reason === "ok") return { error: null };
+  if (result.reason === "already") {
+    return { error: { code: "23505", message: "uq_shortlist_artwork" } };
   }
-  return { error };
+  return { error: result.error ?? new Error(result.reason) };
 }
 
 export async function addExhibitionToShortlist(

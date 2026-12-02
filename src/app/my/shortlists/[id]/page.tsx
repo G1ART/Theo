@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, usePathname } from "next/navigation";
 import { setExhibitionBack } from "@/lib/exhibitionBack";
 import { setArtworkBack } from "@/lib/artworkBack";
@@ -38,6 +38,7 @@ import {
 import { RoomVisibilityPill } from "@/components/visibility/RoomVisibilityPill";
 import { HangShortlistInSpaceCta } from "@/components/simulation/HangShortlistInSpaceCta";
 import { SelectionPdfPanel } from "@/components/board/SelectionPdfPanel";
+import { SelectionAddWorks } from "@/components/board/SelectionAddWorks";
 
 function ShortlistDetailContent() {
   const { t, locale } = useT();
@@ -68,6 +69,11 @@ function ShortlistDetailContent() {
   const [pendingRemoveItemId, setPendingRemoveItemId] = useState<string | null>(null);
   const [pendingRemoveCollabId, setPendingRemoveCollabId] = useState<string | null>(null);
 
+  const savedArtworkIds = useMemo(
+    () => items.flatMap((item) => (item.artwork_id ? [item.artwork_id] : [])),
+    [items],
+  );
+
   const refresh = useCallback(async () => {
     if (!id) return;
     setLoading(true);
@@ -81,6 +87,12 @@ function ShortlistDetailContent() {
     setCollaborators(co);
     if (sl) { setTitleDraft(sl.title); setDescDraft(sl.description ?? ""); }
     setLoading(false);
+  }, [id]);
+
+  const reloadItems = useCallback(async () => {
+    if (!id) return;
+    const { data: it } = await listShortlistItems(id);
+    setItems(it);
   }, [id]);
 
   useEffect(() => {
@@ -365,6 +377,16 @@ function ShortlistDetailContent() {
           </div>
         )}
       </div>
+
+      <SelectionAddWorks
+        shortlistId={id}
+        ownerId={shortlist.owner_id}
+        editorIds={collaborators.filter((c) => c.role === "editor").map((c) => c.profile_id)}
+        savedArtworkIds={savedArtworkIds}
+        onAdded={() => {
+          void reloadItems();
+        }}
+      />
 
       {/* Items grid */}
       {items.length === 0 ? (
