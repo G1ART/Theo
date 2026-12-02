@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const root = process.cwd();
 
@@ -31,6 +32,26 @@ const root = process.cwd();
   assert.equal(arrange.arrangeViewHref("view", { artworkId: " art-1 ", exhibitionId: "ex-1" }), "/artwork/art-1");
   assert.equal(arrange.arrangeViewHref("view", { exhibitionId: "ex-1" }), "/e/ex-1");
   assert.equal(arrange.arrangeViewHref("view", { artworkId: " ", exhibitionId: "" }), null);
+
+  const facts = arrange.selectionRowFacts({
+    artist: "현혜명",
+    year: "1995",
+    medium: "혼합재료",
+    size: "177.8 × 203.2 cm",
+  });
+  assert.equal(facts, "현혜명 · 1995 · 혼합재료 · 177.8 × 203.2 cm");
+  assert.equal(facts.includes("177.8 × 203.2 cm"), true);
+  assert.equal(facts.includes("1995"), true);
+  assert.equal(facts.includes("혼합재료"), true);
+  assert.equal(facts.includes("현혜명"), true);
+  assert.equal(arrange.selectionRowFacts({ artist: "  ", year: null, medium: "", size: "30 × 40 cm" }), "30 × 40 cm");
+
+  const page = readFileSync(`${root}/src/app/my/shortlists/[id]/page.tsx`, "utf8");
+  assert.equal(page.includes("selectionRowFacts"), true);
+  assert.equal(page.includes("boards.arrange.view"), true);
+  const list = readFileSync(`${root}/src/components/board/SelectionArrangeList.tsx`, "utf8");
+  const receive = list.slice(list.indexOf("const markReceive"), list.indexOf("const follow"));
+  assert.equal(receive.includes("setCollapsed"), false);
 
   const flat = arrange.groupsFrom(
     [

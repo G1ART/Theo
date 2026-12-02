@@ -15,8 +15,11 @@ import { BetaFeedbackPrompt } from "@/components/beta";
 import { useT } from "@/lib/i18n/useT";
 import {
   pickLocalizedArtworkTitle,
+  pickLocalizedMedium,
   pickLocalizedTitle,
 } from "@/lib/i18n/pickLocalized";
+import { formatSizeForLocale } from "@/lib/size/format";
+import { useSizeUnitPref } from "@/lib/size/preference";
 import { formatDisplayName } from "@/lib/identity/format";
 import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
@@ -51,6 +54,7 @@ import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
 import {
   arrangeViewHref,
   dismissUnthemed,
+  selectionRowFacts,
   orderBandsLike,
   orderSelectionItems,
   placeArtworks,
@@ -64,6 +68,7 @@ import { supabase } from "@/lib/supabase/client";
 
 function ShortlistDetailContent() {
   const { t, locale } = useT();
+  const sizePref = useSizeUnitPref();
   const { actingAsProfileId } = useActingAs();
   const params = useParams();
   const pathname = usePathname();
@@ -670,23 +675,27 @@ function ShortlistDetailContent() {
                   })
                 : null;
               const muted = Boolean(item && !item.artwork && !item.exhibition);
+              const facts = item ? artworkFacts(item, locale, t, sizePref) : "";
               return (
-                <div className="flex min-w-0 items-center gap-2">
-                  <p className={`min-w-0 truncate text-sm ${muted ? "text-zinc-500" : "text-zinc-900"}`}>{row.title}</p>
-                  {href ? (
-                    <Link
-                      href={href}
-                      draggable={false}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        stampBackFromHref(href);
-                      }}
-                      className="shrink-0 text-xs text-zinc-400 hover:text-zinc-700"
-                    >
-                      {t("boards.arrange.view")}
-                    </Link>
-                  ) : null}
+                <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <p className={`min-w-0 truncate text-sm ${muted ? "text-zinc-500" : "text-zinc-900"}`}>{row.title}</p>
+                    {href ? (
+                      <Link
+                        href={href}
+                        draggable={false}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          stampBackFromHref(href);
+                        }}
+                        className="shrink-0 text-xs text-zinc-400 hover:text-zinc-700"
+                      >
+                        {t("boards.arrange.view")}
+                      </Link>
+                    ) : null}
+                  </div>
+                  {facts ? <p className="truncate text-xs text-zinc-500">{facts}</p> : null}
                 </div>
               );
             }}
@@ -748,6 +757,38 @@ function ShortlistDetailContent() {
       />
     </main>
   );
+}
+
+function artworkFacts(
+  item: ShortlistItemRow,
+  locale: "en" | "ko",
+  translate: (key: string) => string,
+  sizePref: ReturnType<typeof useSizeUnitPref>,
+): string {
+  const artwork = item.artwork;
+  if (!artwork) return "";
+  const size = formatSizeForLocale(artwork.size, locale, artwork.size_unit ?? null, sizePref);
+  return selectionRowFacts({
+    artist: namedArtist(artwork.artist, translate, locale),
+    year: artwork.year != null ? String(artwork.year) : "",
+    medium: pickLocalizedMedium(artwork, locale),
+    size,
+  });
+}
+
+function namedArtist(
+  artist: NonNullable<ShortlistItemRow["artwork"]>["artist"],
+  translate: (key: string) => string,
+  locale: "en" | "ko",
+): string {
+  if (!artist) return "";
+  const hasName = [artist.display_name, artist.display_name_ko, artist.display_name_en, artist.username]
+    .some((value) => (value ?? "").trim().length > 0);
+  if (!hasName) return "";
+  const name = formatDisplayName(artist, translate, locale).trim();
+  const placeholder = translate("identity.incompletePlaceholder");
+  if (!name || name === placeholder || name === "설정 중인 프로필" || name === "알 수 없는 사용자") return "";
+  return name;
 }
 
 function itemTitle(

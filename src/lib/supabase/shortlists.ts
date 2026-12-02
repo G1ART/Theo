@@ -48,6 +48,18 @@ export type ShortlistItemRow = {
     title_en?: string | null;
     artist_id: string;
     image_path: string | null;
+    year?: number | null;
+    medium?: string | null;
+    medium_ko?: string | null;
+    medium_en?: string | null;
+    size?: string | null;
+    size_unit?: "cm" | "in" | null;
+    artist?: {
+      display_name?: string | null;
+      display_name_ko?: string | null;
+      display_name_en?: string | null;
+      username?: string | null;
+    } | null;
   } | null;
   exhibition?: {
     id: string;
@@ -185,6 +197,29 @@ export async function deleteShortlist(id: string): Promise<{ error: unknown }> {
 
 // ── Items ─────────────────────────────────────────────────────
 
+function artworkYear(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && /^\d{3,4}$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function artworkArtist(value: unknown): NonNullable<ShortlistItemRow["artwork"]>["artist"] {
+  const row = Array.isArray(value) ? value[0] : value;
+  if (!row || typeof row !== "object") return null;
+  const person = row as {
+    display_name?: string | null;
+    display_name_ko?: string | null;
+    display_name_en?: string | null;
+    username?: string | null;
+  };
+  return {
+    display_name: person.display_name ?? null,
+    display_name_ko: person.display_name_ko ?? null,
+    display_name_en: person.display_name_en ?? null,
+    username: person.username ?? null,
+  };
+}
+
 export async function listShortlistItems(
   shortlistId: string
 ): Promise<{ data: ShortlistItemRow[]; error: unknown }> {
@@ -194,7 +229,7 @@ export async function listShortlistItems(
   const { data, error } = await supabase
     .from("shortlist_items")
     .select(
-      "*, artworks!artwork_id(id, title, title_ko, title_en, artist_id, artwork_images(storage_path, sort_order, view_type)), projects!exhibition_id(id, title, title_ko, title_en)"
+      "*, artworks!artwork_id(id, title, title_ko, title_en, artist_id, year, medium, medium_ko, medium_en, size, size_unit, profiles!artist_id(display_name, display_name_ko, display_name_en, username), artwork_images(storage_path, sort_order, view_type)), projects!exhibition_id(id, title, title_ko, title_en)"
     )
     .eq("shortlist_id", shortlistId)
     .order("position")
@@ -208,6 +243,13 @@ export async function listShortlistItems(
           title_ko?: string | null;
           title_en?: string | null;
           artist_id: string;
+          year?: unknown;
+          medium?: string | null;
+          medium_ko?: string | null;
+          medium_en?: string | null;
+          size?: string | null;
+          size_unit?: string | null;
+          profiles?: unknown;
           artwork_images?: { storage_path: string | null; sort_order: number | null }[] | null;
         }
       | null;
@@ -225,6 +267,13 @@ export async function listShortlistItems(
         title_en: aw.title_en ?? null,
         artist_id: aw.artist_id,
         image_path: imgs[0]?.storage_path ?? null,
+        year: artworkYear(aw.year),
+        medium: aw.medium ?? null,
+        medium_ko: aw.medium_ko ?? null,
+        medium_en: aw.medium_en ?? null,
+        size: aw.size ?? null,
+        size_unit: aw.size_unit === "cm" || aw.size_unit === "in" ? aw.size_unit : null,
+        artist: artworkArtist(aw.profiles),
       };
     }
     const pr = r.projects;

@@ -7,6 +7,22 @@ export type Group = {
 };
 
 /**
+ * One line under a selection title. Empty parts are left out.
+ * Order matches the artwork detail: artist, year, medium, physical size.
+ */
+export function selectionRowFacts(parts: {
+  artist?: string | null;
+  year?: string | null;
+  medium?: string | null;
+  size?: string | null;
+}): string {
+  return [parts.artist, parts.year, parts.medium, parts.size]
+    .map((part) => (part ?? "").replace(/\s+/g, " ").trim())
+    .filter((part) => part.length > 0)
+    .join(" · ");
+}
+
+/**
  * Works with no theme sort at this rank. A theme position smaller than
  * this is the band above them, so a new theme can sit at the top of the
  * screen without pushing the unthemed works out of place.

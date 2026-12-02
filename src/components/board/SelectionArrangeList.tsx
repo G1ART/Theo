@@ -367,13 +367,6 @@ export function SelectionArrangeList({
 
   const markReceive = (key: string | null) => {
     setReceiveId((prev) => (prev === key ? prev : key));
-    if (!key) return;
-    setCollapsed((prev) => {
-      if (!prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
-    });
   };
 
   const follow = (x: number, y: number) => {
