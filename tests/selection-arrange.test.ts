@@ -433,6 +433,119 @@ const root = process.cwd();
   assert.deepEqual(arrange.selectionAfterMove(["b", "d"], ["b", "d"], false), ["b", "d"]);
   assert.deepEqual(arrange.selectionAfterMove(["b", "d"], ["a"], true), ["b", "d"]);
 
+  const flatPick = ["a", "b", "c", "d", "e"];
+  const ranged = arrange.toggleArrangeSelection(["a"], flatPick, "c", true, "a");
+  assert.deepEqual(ranged.selected, ["a", "b", "c"]);
+  assert.equal(ranged.anchor, "a");
+  const toggledOff = arrange.toggleArrangeSelection(ranged.selected, flatPick, "b", false, ranged.anchor);
+  assert.deepEqual(toggledOff.selected, ["a", "c"]);
+  assert.equal(toggledOff.anchor, "b");
+
+  const pdfBands = arrange.groupsFrom(
+    [
+      { id: "a", themeId: null },
+      { id: "b", themeId: null },
+      { id: "c", themeId: "A" },
+      { id: "d", themeId: "A" },
+      { id: "e", themeId: "B" },
+    ],
+    ["A", "B"],
+  );
+  const dragIds = arrange.arrangeDragIds(["b", "d", "e"], "d");
+  assert.deepEqual(dragIds, ["b", "d", "e"]);
+  assert.deepEqual(arrange.arrangeDragIds(["b"], "b"), ["b"]);
+  assert.deepEqual(arrange.arrangeDragIds(["b", "d"], "a"), ["a"]);
+  const landed = arrange.moveBlockToGroup(pdfBands, dragIds, "A", 1);
+  assert.deepEqual(landed.map((group) => group.ids), [["a"], ["c", "b", "d", "e"], []]);
+  assert.deepEqual(arrange.selectionAfterArrange(["b", "d", "e"], dragIds, pdfBands, landed), []);
+  const unmoved = arrange.moveBlockToGroup(pdfBands, ["b"], null, 1);
+  assert.equal(arrange.sameGroups(pdfBands, unmoved), true);
+  assert.deepEqual(arrange.selectionAfterArrange(["b", "d"], ["b"], pdfBands, unmoved), ["b", "d"]);
+  const intoA = arrange.dropIntoTheme(pdfBands, ["a", "b"], "B");
+  assert.deepEqual(intoA.find((group) => group.themeId === "B")?.ids, ["e", "a", "b"]);
+  assert.deepEqual(intoA.find((group) => group.themeId === null)?.ids, []);
+  assert.deepEqual(intoA.find((group) => group.themeId === "A")?.ids, ["c", "d"]);
+  assert.deepEqual(arrange.selectionAfterArrange(["a", "b"], ["a", "b"], pdfBands, intoA), []);
+
+  const gesture = {
+    included: ["a", "c"],
+    picked: ["a", "b"],
+    anchor: "a",
+    flat: flatPick,
+    id: "a",
+  };
+  const inclusion = arrange.pdfClickResult("inclusion", { ...gesture, include: false });
+  assert.deepEqual(inclusion.included, ["c"]);
+  assert.deepEqual(inclusion.picked, ["a", "b"]);
+  assert.equal(inclusion.href, null);
+  assert.equal(inclusion.wording, false);
+  const orderPress = arrange.pdfClickResult("row", gesture);
+  assert.deepEqual(orderPress.included, ["a", "c"]);
+  assert.deepEqual(orderPress.picked, ["b"]);
+  assert.equal(orderPress.href, null);
+  const viewPress = arrange.pdfClickResult("view", gesture);
+  assert.equal(viewPress.href, "/artwork/a");
+  assert.deepEqual(viewPress.included, ["a", "c"]);
+  assert.deepEqual(viewPress.picked, ["a", "b"]);
+  const wordingPress = arrange.pdfClickResult("wording", gesture);
+  assert.equal(wordingPress.wording, true);
+  assert.deepEqual(wordingPress.included, ["a", "c"]);
+  assert.deepEqual(wordingPress.picked, ["a", "b"]);
+  assert.equal(wordingPress.href, null);
+
+  const savedPdf = {
+    ids: ["a", "b", "c", "d"],
+    themeOf: { a: null, b: null, c: "A", d: "A" } as Record<string, string | null>,
+    themeIds: ["A"],
+  };
+  const pdfWorks = new Map([
+    ["a", { year: 2020, areaCm2: 9 }],
+    ["b", { year: 1990, areaCm2: 1 }],
+    ["c", { year: 2010, areaCm2: 4 }],
+    ["d", { year: 2000, areaCm2: 3 }],
+  ]);
+  const shown = arrange.pdfDisplayedOrder(savedPdf, pdfWorks, "yearAsc");
+  assert.equal(shown.saves, false);
+  assert.deepEqual(shown.themeOf, savedPdf.themeOf);
+  assert.deepEqual(shown.themeIds, ["A"]);
+  const shownBands = arrange.visualGroups(
+    shown.order.map((id) => ({ id, themeId: shown.themeOf[id] ?? null })),
+    [{ id: "A", position: 0 }],
+  );
+  assert.deepEqual(shownBands.find((group) => group.themeId === null)?.ids, ["b", "a"]);
+  assert.deepEqual(shownBands.find((group) => group.themeId === "A")?.ids, ["d", "c"]);
+  const nudged = arrange.moveBlockToGroup(shownBands, ["a"], null, 0);
+  const committed = arrange.pdfArrangeCommit(nudged, ["A"], { showThemes: false, included: ["b", "c"] });
+  assert.equal(committed.sort, "manual");
+  assert.equal(committed.showThemes, false);
+  assert.deepEqual(committed.included, ["b", "c"]);
+  assert.equal(committed.themeOf.a, null);
+  assert.equal(committed.themeOf.c, "A");
+  assert.equal(committed.themeOf.d, "A");
+  assert.deepEqual(committed.order, ["a", "b", "d", "c"]);
+
+  const panel = readFileSync(`${root}/src/components/board/SelectionPdfPanel.tsx`, "utf8");
+  assert.equal(panel.includes("pdfArrangeCommit"), true);
+  assert.equal(panel.includes("pdfDisplayedOrder"), true);
+  assert.equal(panel.includes("pdfClickResult"), true);
+  assert.equal(panel.includes("boards.arrange.view"), true);
+  assert.equal(panel.includes("SELECTION_SCREEN_VARIANT"), true);
+  assert.equal(panel.includes("loadSelectionPrintImages"), false);
+  assert.equal(panel.includes("const [showThemes, setShowThemes] = useState(false)"), true);
+  assert.equal(panel.includes('t("boards.pdf.themes")'), true);
+  const arrangeFn = panel.slice(panel.indexOf("const arrangePdf"), panel.indexOf("const generate"));
+  assert.equal(arrangeFn.includes("setShowThemes"), false);
+  assert.equal(arrangeFn.includes("onPersist"), true);
+  const sortEffect = panel.slice(panel.indexOf("if (sortRef.current === \"manual\")"), panel.indexOf("const selectedIds"));
+  assert.equal(sortEffect.includes("onPersist"), false);
+  assert.equal(sortEffect.includes("pdfDisplayedOrder"), true);
+  assert.equal(list.includes("toggleArrangeSelection"), true);
+  assert.equal(list.includes("arrangeDragIds"), true);
+  assert.equal(list.includes("selectionAfterArrange"), true);
+  assert.equal(list.includes("draggable={false}"), true);
+  assert.equal(list.includes("WebkitUserSelect"), true);
+  assert.equal(list.includes('event.preventDefault()'), true);
+
   console.log("selection-arrange: ok");
 })().catch((error) => {
   console.error(error);

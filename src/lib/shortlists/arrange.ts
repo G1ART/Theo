@@ -510,6 +510,213 @@ export function arrangeViewHref(
   return null;
 }
 
+export function sameGroups(a: readonly Group[], b: readonly Group[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (group, index) => group.themeId === b[index]?.themeId && sameIds(group.ids, b[index]?.ids ?? []),
+  );
+}
+
+/** One chosen row drags alone. Two or more chosen rows move as one block. */
+export function arrangeDragIds(selected: readonly string[], activeId: string): string[] {
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  for (const id of selected) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    picked.push(id);
+  }
+  if (!activeId || !seen.has(activeId) || picked.length < 2) return activeId ? [activeId] : [];
+  return picked;
+}
+
+/**
+ * Click adds or removes one row. Shift replaces the set with the range
+ * from the anchor through the clicked row, and leaves the anchor.
+ */
+export function toggleArrangeSelection(
+  selected: readonly string[],
+  flat: readonly string[],
+  id: string,
+  shift: boolean,
+  anchor: string | null,
+): { selected: string[]; anchor: string | null } {
+  if (shift && anchor) {
+    const start = flat.indexOf(anchor);
+    const end = flat.indexOf(id);
+    if (start >= 0 && end >= 0) {
+      const lo = Math.min(start, end);
+      const hi = Math.max(start, end);
+      return { selected: flat.slice(lo, hi + 1), anchor };
+    }
+  }
+  const next: string[] = [];
+  const seen = new Set<string>();
+  let removed = false;
+  for (const item of selected) {
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    if (item === id) {
+      removed = true;
+      continue;
+    }
+    next.push(item);
+  }
+  if (!removed && id) next.push(id);
+  return { selected: next, anchor: id };
+}
+
+/** Clear the order selection only when a chosen row actually moved. */
+export function selectionAfterArrange(
+  selected: readonly string[],
+  movedIds: readonly string[],
+  before: readonly Group[],
+  after: readonly Group[],
+): string[] {
+  return selectionAfterMove(selected, movedIds, !sameGroups(before, after));
+}
+
+export type PdfClick = "inclusion" | "row" | "view" | "wording";
+
+/**
+ * PDF list presses stay on one job.
+ * The checkbox chooses this file. The row chooses order.
+ * View opens the work. Wording stays on the row.
+ */
+export function pdfClickResult(
+  click: PdfClick,
+  state: {
+    included: readonly string[];
+    picked: readonly string[];
+    anchor: string | null;
+    flat: readonly string[];
+    id: string;
+    shift?: boolean;
+    include?: boolean;
+  },
+): {
+  included: string[];
+  picked: string[];
+  anchor: string | null;
+  href: string | null;
+  wording: boolean;
+} {
+  const included = listedIds(state.included);
+  const hold = {
+    included,
+    picked: listedIds(state.picked),
+    anchor: state.anchor,
+    href: null as string | null,
+    wording: false,
+  };
+  if (click === "inclusion") {
+    const next = included.filter((item) => item !== state.id);
+    if (state.include === true && state.id) next.push(state.id);
+    return { ...hold, included: next };
+  }
+  if (click === "view") {
+    return { ...hold, href: arrangeViewHref("view", { artworkId: state.id }) };
+  }
+  if (click === "wording") return { ...hold, wording: true };
+  const picked = toggleArrangeSelection(state.picked, state.flat, state.id, state.shift === true, state.anchor);
+  return {
+    ...hold,
+    picked: picked.selected,
+    anchor: picked.anchor,
+    href: arrangeViewHref("row", { artworkId: state.id }),
+  };
+}
+
+/**
+ * Drag in the PDF list commits the bands you dropped.
+ * The theme-name option and the checkboxes for this file stay as they were.
+ */
+export function pdfArrangeCommit(
+  groups: readonly Group[],
+  themeIds: readonly string[],
+  kept: { showThemes: boolean; included: readonly string[] },
+): {
+  sort: "manual";
+  order: string[];
+  themeOf: Record<string, string | null>;
+  themeIds: string[];
+  showThemes: boolean;
+  included: string[];
+} {
+  const themeOf: Record<string, string | null> = {};
+  const order: string[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const id of group.ids) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      order.push(id);
+      themeOf[id] = group.themeId;
+    }
+  }
+  return {
+    sort: "manual",
+    order,
+    themeOf,
+    themeIds: listedIds(themeIds),
+    showThemes: kept.showThemes === true,
+    included: listedIds(kept.included),
+  };
+}
+
+/**
+ * Year and size in the PDF panel reorder this file only.
+ * Theme membership stays on the saved map, and nothing here is a save.
+ */
+export function pdfDisplayedOrder(
+  saved: {
+    ids: readonly string[];
+    themeOf: Readonly<Record<string, string | null>>;
+    themeIds: readonly string[];
+  },
+  works: ReadonlyMap<string, { year: number | null; areaCm2: number | null }>,
+  sort: SortKey,
+): {
+  order: string[];
+  themeOf: Record<string, string | null>;
+  themeIds: string[];
+  saves: false;
+} {
+  const themeOf: Record<string, string | null> = {};
+  for (const id of Object.keys(saved.themeOf)) themeOf[id] = saved.themeOf[id] ?? null;
+  const themeIds = [...saved.themeIds];
+  if (sort === "selection" || sort === "manual") {
+    return { order: [...saved.ids], themeOf, themeIds, saves: false };
+  }
+  const order = sortWithinThemes(
+    groupsFrom(
+      saved.ids.map((id) => ({ id, themeId: saved.themeOf[id] ?? null })),
+      themeIds,
+    ).map((band) => ({
+      themeId: band.themeId,
+      items: band.ids.flatMap((id) => {
+        const work = works.get(id);
+        if (!work) return [];
+        return [{ id, year: work.year, areaCm2: work.areaCm2 }];
+      }),
+    })),
+    sort,
+    themeIds.length > 0,
+  ).flatMap((band) => band.items.map((item) => item.id));
+  return { order, themeOf, themeIds, saves: false };
+}
+
+function listedIds(ids: readonly string[]): string[] {
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    next.push(id);
+  }
+  return next;
+}
+
 /** Trimmed theme title, capped at the column limit. Blank is empty. */
 export function canonicalThemeName(name: string): string {
   return name.trim().slice(0, 80);

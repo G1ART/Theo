@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useActingAs } from "@/context/ActingAsContext";
+import { stampBackFromHref } from "@/lib/artworkBack";
 import { useT } from "@/lib/i18n/useT";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { supabase } from "@/lib/supabase/client";
@@ -10,12 +12,13 @@ import { selectionDisplayName } from "@/lib/selectionPdf/caption";
 import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
 import { type SortKey } from "@/lib/selectionPdf/order";
 import {
-  groupsFrom,
   orderSelectionItems,
+  pdfArrangeCommit,
+  pdfClickResult,
+  pdfDisplayedOrder,
   pdfPageCount,
   pdfSections,
   sameIds,
-  sortWithinThemes,
   type Group,
 } from "@/lib/shortlists/arrange";
 
@@ -199,28 +202,11 @@ export function SelectionPdfPanel({
     }
     const allowed = new Set(plan.works.map((work) => work.id));
     const saved = savedArtworkState(items, themes, allowed);
-    const themed = saved.themeIds.length > 0;
-    const nextOrder = sort === "selection"
-      ? saved.ids
-      : sortWithinThemes(
-        groupsFrom(
-          saved.ids.map((id) => ({ id, themeId: saved.themeOf[id] ?? null })),
-          saved.themeIds,
-        ).map((band) => ({
-          themeId: band.themeId,
-          items: band.ids.flatMap((id) => {
-            const work = byId.get(id);
-            if (!work) return [];
-            return [{ id, year: work.year, areaCm2: work.areaCm2 }];
-          }),
-        })),
-        sort,
-        themed,
-      ).flatMap((band) => band.items.map((item) => item.id));
-    setOrder((prev) => (sameIds(prev, nextOrder) ? prev : nextOrder));
-    setThemeOrder((prev) => (sameIds(prev, saved.themeIds) ? prev : saved.themeIds));
+    const displayed = pdfDisplayedOrder(saved, byId, sort);
+    setOrder((prev) => (sameIds(prev, displayed.order) ? prev : displayed.order));
+    setThemeOrder((prev) => (sameIds(prev, displayed.themeIds) ? prev : displayed.themeIds));
     setThemeOf((prev) => {
-      const next = saved.themeOf;
+      const next = displayed.themeOf;
       const prevKeys = Object.keys(prev);
       const nextKeys = Object.keys(next);
       if (prevKeys.length === nextKeys.length && nextKeys.every((id) => prev[id] === next[id])) return prev;
@@ -250,15 +236,15 @@ export function SelectionPdfPanel({
   };
 
   const arrangePdf = (nextGroups: Group[], nextThemeIds: string[]) => {
-    setSort("manual");
-    sortRef.current = "manual";
-    const nextThemeOf: Record<string, string | null> = {};
-    for (const group of nextGroups) {
-      for (const id of group.ids) nextThemeOf[id] = group.themeId;
-    }
-    setOrder(nextGroups.flatMap((group) => group.ids));
-    setThemeOf(nextThemeOf);
-    setThemeOrder(nextThemeIds);
+    const committed = pdfArrangeCommit(nextGroups, nextThemeIds, {
+      showThemes,
+      included: [...checked],
+    });
+    setSort(committed.sort);
+    sortRef.current = committed.sort;
+    setOrder(committed.order);
+    setThemeOf(committed.themeOf);
+    setThemeOrder(committed.themeIds);
     if (canEdit) onPersist?.(nextGroups, nextThemeIds);
   };
 
@@ -492,23 +478,59 @@ export function SelectionPdfPanel({
                   upLabel={t("boards.pdf.up")}
                   downLabel={t("boards.pdf.down")}
                   onArrange={arrangePdf}
+                  renderTitle={(row) => {
+                    const view = pdfClickResult("view", {
+                      included: [],
+                      picked: [],
+                      anchor: null,
+                      flat: [],
+                      id: row.id,
+                    });
+                    return (
+                      <div className="flex min-w-0 items-center gap-2">
+                        <p className="min-w-0 truncate text-sm text-zinc-900">{row.title}</p>
+                        {view.href ? (
+                          <Link
+                            href={view.href}
+                            draggable={false}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (view.href) stampBackFromHref(view.href);
+                            }}
+                            className="shrink-0 text-xs text-zinc-400 hover:text-zinc-700"
+                          >
+                            {t("boards.arrange.view")}
+                          </Link>
+                        ) : null}
+                      </div>
+                    );
+                  }}
                   renderLeading={(row) => {
                     const work = byId.get(row.id);
                     return (
-                      <input
-                        type="checkbox"
-                        className="mt-1"
-                        checked={checked.has(row.id)}
-                        disabled={!work?.available || !work.hasImage}
-                        onChange={(event) => {
-                          setChecked((prev) => {
-                            const next = new Set(prev);
-                            if (event.target.checked) next.add(row.id);
-                            else next.delete(row.id);
-                            return next;
-                          });
-                        }}
-                      />
+                      <span
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-1"
+                          checked={checked.has(row.id)}
+                          disabled={!work?.available || !work.hasImage}
+                          onChange={(event) => {
+                            const include = event.target.checked;
+                            setChecked((prev) => new Set(pdfClickResult("inclusion", {
+                              included: [...prev],
+                              picked: [],
+                              anchor: null,
+                              flat: [],
+                              id: row.id,
+                              include,
+                            }).included));
+                          }}
+                        />
+                      </span>
                     );
                   }}
                   renderBody={(row) => {
@@ -532,7 +554,11 @@ export function SelectionPdfPanel({
                         )}
                         {note?.tooTight ? <p className="text-xs text-amber-700">{t("boards.pdf.longCaption")}</p> : null}
                         {note?.suggestEnlarge ? (
-                          <label className="mt-1 flex items-center gap-1 text-xs text-zinc-600">
+                          <label
+                            className="mt-1 flex items-center gap-1 text-xs text-zinc-600"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                          >
                             <input
                               type="checkbox"
                               checked={enlarge.has(row.id)}
@@ -549,7 +575,11 @@ export function SelectionPdfPanel({
                           </label>
                         ) : null}
                         {openCaption === row.id ? (
-                          <div className="mt-2 grid gap-1">
+                          <div
+                            className="mt-2 grid gap-1"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                          >
                             <Field label={t("boards.pdf.mediumKo")} value={captions[row.id]?.mediumKo ?? work.mediumKo} onChange={(value) => setCaption(setCaptions, row.id, work, "mediumKo", value)} />
                             <Field label={t("boards.pdf.mediumEn")} value={captions[row.id]?.mediumEn ?? work.mediumEn} onChange={(value) => setCaption(setCaptions, row.id, work, "mediumEn", value)} />
                             <Field label={t("boards.pdf.dimensions")} value={captions[row.id]?.dimensions ?? work.dimensions} onChange={(value) => setCaption(setCaptions, row.id, work, "dimensions", value)} />
@@ -558,7 +588,22 @@ export function SelectionPdfPanel({
                             ) : null}
                           </div>
                         ) : (
-                          <button type="button" className="mt-1 text-xs text-zinc-500 underline" onClick={() => setOpenCaption(row.id)}>
+                          <button
+                            type="button"
+                            className="mt-1 text-xs text-zinc-500 underline"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const effect = pdfClickResult("wording", {
+                                included: [],
+                                picked: [],
+                                anchor: null,
+                                flat: [],
+                                id: row.id,
+                              });
+                              if (effect.wording) setOpenCaption(row.id);
+                            }}
+                          >
                             {t("boards.pdf.wording")}
                           </button>
                         )}

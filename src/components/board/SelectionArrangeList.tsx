@@ -2,15 +2,18 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
+  arrangeDragIds,
   dismissUnthemed,
   dropIntoTheme,
   moveBlockToGroup,
   moveThemeGroup,
+  sameGroups,
   sameIds,
-  selectionAfterMove,
+  selectionAfterArrange,
   showUnthemedBand,
   stepItem,
   themeNameDecision,
+  toggleArrangeSelection,
   visualGroups,
   type Group,
 } from "@/lib/shortlists/arrange";
@@ -44,13 +47,6 @@ function preventNativeSelect(event: Event) {
 
 function interactiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("button, a, input, textarea, select, label"));
-}
-
-function groupsEqual(a: readonly Group[], b: readonly Group[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every(
-    (group, index) => group.themeId === b[index]?.themeId && sameIds(group.ids, b[index]?.ids ?? []),
-  );
 }
 
 function themeIdsOf(groups: readonly Group[]): string[] {
@@ -333,9 +329,9 @@ export function SelectionArrangeList({
     scrollRef.current = requestAnimationFrame(tick);
   };
 
-  const releaseSelection = (movedIds: readonly string[]) => {
+  const releaseSelection = (movedIds: readonly string[], before: readonly Group[], after: readonly Group[]) => {
     const current = [...selectedRef.current];
-    const next = selectionAfterMove(current, movedIds, true);
+    const next = selectionAfterArrange(current, movedIds, before, after);
     if (sameIds(current, next)) return;
     anchor.current = null;
     setSelected(new Set(next));
@@ -348,21 +344,21 @@ export function SelectionArrangeList({
       const themeId = active.slice("theme:".length);
       const overTheme = overId.slice("theme:".length);
       const next = moveThemeGroup(currentGroups, themeId, overTheme, edge);
-      if (groupsEqual(currentGroups, next)) return;
+      if (sameGroups(currentGroups, next)) return;
       onArrange(next, themeIdsOf(next));
       return;
     }
     const picked = selectedRef.current;
-    const block = picked.has(active) && picked.size > 1 ? [...picked] : [active];
+    const block = arrangeDragIds([...picked], active);
     const next = folderHit(overId)
       ? dropIntoTheme(currentGroups, block, overId === "group:none" ? null : overId.slice("theme:".length))
       : (() => {
           const target = dropTarget(currentGroups, overId, edge);
           return target ? moveBlockToGroup(currentGroups, block, target.themeId, target.gap) : null;
         })();
-    if (!next || groupsEqual(currentGroups, next)) return;
+    if (!next || sameGroups(currentGroups, next)) return;
     onArrange(next, themeIdsOf(next));
-    releaseSelection(block);
+    releaseSelection(block, currentGroups, next);
   };
 
   const markReceive = (key: string | null) => {
@@ -393,7 +389,7 @@ export function SelectionArrangeList({
     }
     placeLine(hit.id, hit.edge);
     const picked = selectedRef.current;
-    const block = picked.has(drag.id) && picked.size > 1 ? [...picked] : [drag.id];
+    const block = arrangeDragIds([...picked], drag.id);
     const home = sourceKey(currentGroups, block);
     markReceive(home !== undefined && key === home ? null : key);
   };
@@ -492,30 +488,16 @@ export function SelectionArrangeList({
 
   const toggle = (id: string, shift: boolean) => {
     const flat = visualGroups(rowsRef.current, themesRef.current).flatMap((group) => group.ids);
-    if (shift && anchor.current) {
-      const start = flat.indexOf(anchor.current);
-      const end = flat.indexOf(id);
-      if (start >= 0 && end >= 0) {
-        const lo = Math.min(start, end);
-        const hi = Math.max(start, end);
-        setSelected(new Set(flat.slice(lo, hi + 1)));
-        return;
-      }
-    }
-    anchor.current = id;
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    const next = toggleArrangeSelection([...selectedRef.current], flat, id, shift, anchor.current);
+    anchor.current = next.anchor;
+    setSelected(new Set(next.selected));
   };
 
   const step = (id: string, dir: -1 | 1) => {
     const next = stepItem(groups, id, dir);
-    if (groupsEqual(groups, next)) return;
+    if (sameGroups(groups, next)) return;
     onArrange(next, themeIds);
-    releaseSelection([id]);
+    releaseSelection([id], groups, next);
   };
 
   const saveName = (theme: ArrangeTheme) => {
