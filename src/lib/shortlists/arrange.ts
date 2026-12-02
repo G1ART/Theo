@@ -1,3 +1,4 @@
+import { dimensionCaption } from "@/lib/selectionPdf/caption";
 import { sortWorks, type SortKey } from "@/lib/selectionPdf/order";
 
 /** One band of a selection. `themeId` null is the unthemed band. */
@@ -463,6 +464,57 @@ export function placeArtworks(
     while (cursor < next.length) out.push(next[cursor++]);
     return { themeId, ids: out };
   });
+}
+
+/** Saved-order choices on the selection page. Year and size write that order. */
+export const SELECTION_SORTS = ["selection", "yearAsc", "yearDesc", "areaAsc", "areaDesc"] as const;
+export type SelectionSort = (typeof SELECTION_SORTS)[number];
+
+/**
+ * Physical area the selection PDF already prints: confirmed centimetres
+ * when the work has them, otherwise the size string. Missing stays null.
+ */
+export function workAreaCm2(input: {
+  size?: string | null;
+  sizeUnit?: string | null;
+  widthCm?: number | null;
+  heightCm?: number | null;
+  depthCm?: number | null;
+  dimsConfirmedAt?: string | null;
+}): number | null {
+  const area = dimensionCaption(input).areaCm2;
+  return typeof area === "number" && Number.isFinite(area) ? area : null;
+}
+
+/**
+ * Sort works inside each theme, or the whole list when there is no theme.
+ * Exhibitions keep their slots. Theme order and membership stay.
+ * `selection` and `manual` leave the groups as they are.
+ */
+export function sortedSelectionGroups(
+  groups: readonly Group[],
+  facts: ReadonlyMap<string, { year: number | null; areaCm2: number | null }>,
+  artworkIds: ReadonlySet<string>,
+  key: SortKey,
+): Group[] {
+  if (key === "selection" || key === "manual") {
+    return groups.map((group) => ({ themeId: group.themeId, ids: [...group.ids] }));
+  }
+  const themed = groups.some((group) => group.themeId != null);
+  const artworkGroups = groups.map((group) => ({
+    themeId: group.themeId,
+    items: group.ids.flatMap((id) => {
+      if (!artworkIds.has(id)) return [];
+      const fact = facts.get(id);
+      return [{ id, year: fact?.year ?? null, areaCm2: fact?.areaCm2 ?? null }];
+    }),
+  }));
+  const sorted = sortWithinThemes(artworkGroups, key, themed);
+  const artOnly = sorted.map((group) => ({
+    themeId: group.themeId,
+    ids: group.items.map((item) => item.id),
+  }));
+  return orderBandsLike(placeArtworks(groups, artOnly, artworkIds), groups);
 }
 
 export function sameIds(a: readonly string[], b: readonly string[]): boolean {

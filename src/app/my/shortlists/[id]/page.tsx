@@ -54,7 +54,10 @@ import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
 import {
   arrangeViewHref,
   dismissUnthemed,
+  sameGroups,
+  SELECTION_SORTS,
   selectionRowFacts,
+  sortedSelectionGroups,
   orderBandsLike,
   orderSelectionItems,
   placeArtworks,
@@ -62,7 +65,9 @@ import {
   promoteUnthemed,
   themePositionsFromGroups,
   visualGroups,
+  workAreaCm2,
   type Group,
+  type SelectionSort,
 } from "@/lib/shortlists/arrange";
 import { supabase } from "@/lib/supabase/client";
 
@@ -79,6 +84,7 @@ function ShortlistDetailContent() {
   const [collaborators, setCollaborators] = useState<ShortlistCollaboratorRow[]>([]);
   const [actorId, setActorId] = useState<string | null>(null);
   const [arrangeError, setArrangeError] = useState(false);
+  const [listSort, setListSort] = useState<SelectionSort>("selection");
   const [loading, setLoading] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -239,6 +245,34 @@ function ShortlistDetailContent() {
     const { error } = await saveShortlistArrangement(id, groups, themeIds);
     setArrangeError(Boolean(error));
   }, [id]);
+
+  const applyListSort = useCallback((key: SelectionSort) => {
+    setListSort(key);
+    if (key === "selection") return;
+    const groups = screenGroups(items, themes);
+    const artworkIds = new Set(items.flatMap((item) => (item.artwork_id ? [item.id] : [])));
+    const facts = new Map<string, { year: number | null; areaCm2: number | null }>();
+    for (const item of items) {
+      if (!item.artwork_id) continue;
+      facts.set(item.id, {
+        year: item.artwork?.year ?? null,
+        areaCm2: item.artwork
+          ? workAreaCm2({
+              size: item.artwork.size,
+              sizeUnit: item.artwork.size_unit,
+              widthCm: item.artwork.width_cm,
+              heightCm: item.artwork.height_cm,
+              depthCm: item.artwork.depth_cm,
+              dimsConfirmedAt: item.artwork.dims_confirmed_at,
+            })
+          : null,
+      });
+    }
+    const next = sortedSelectionGroups(groups, facts, artworkIds, key);
+    if (sameGroups(groups, next)) return;
+    const themeIds = next.flatMap((group) => (group.themeId ? [group.themeId] : []));
+    void persistArrangement(next, themeIds);
+  }, [items, persistArrangement, themes]);
 
   const addTheme = useCallback(async () => {
     if (!id || !canArrange) return;
@@ -530,7 +564,10 @@ function ShortlistDetailContent() {
         themes={themes.map((theme) => ({ id: theme.id, name: theme.name, position: theme.position }))}
         unthemedHidden={Boolean(shortlist.unthemed_hidden)}
         unthemedPinned={Boolean(shortlist.unthemed_pinned) || themes.length > 0}
-        onPersist={persistArtworks}
+        onPersist={(groups, themeIds) => {
+          setListSort("selection");
+          persistArtworks(groups, themeIds);
+        }}
         items={items.map((item) => ({
           itemId: item.id,
           artworkId: item.artwork_id,
@@ -626,6 +663,23 @@ function ShortlistDetailContent() {
         }}
         addThemeLabel={t("boards.theme.add")}
         onAddTheme={canArrange && items.length > 0 ? () => { void addTheme(); } : undefined}
+        extra={canArrange && items.length > 0 ? (
+          <label className="inline-flex items-center gap-1.5 text-sm text-zinc-600">
+            {t("boards.arrange.sort")}
+            <select
+              value={listSort}
+              onChange={(event) => {
+                const value = event.target.value;
+                if ((SELECTION_SORTS as readonly string[]).includes(value)) applyListSort(value as SelectionSort);
+              }}
+              className="rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-700"
+            >
+              {SELECTION_SORTS.map((key) => (
+                <option key={key} value={key}>{t(`boards.arrange.sort.${key}`)}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       />
 
       {items.length === 0 ? (
@@ -661,7 +715,10 @@ function ShortlistDetailContent() {
             expandLabel={t("boards.theme.expand")}
             upLabel={t("boards.pdf.up")}
             downLabel={t("boards.pdf.down")}
-            onArrange={(groups, themeIds) => { void persistArrangement(groups, themeIds); }}
+            onArrange={(groups, themeIds) => {
+              setListSort("selection");
+              void persistArrangement(groups, themeIds);
+            }}
             onRenameTheme={canArrange ? (themeId, name) => { void renameTheme(themeId, name); } : undefined}
             onDeleteTheme={canArrange ? (themeId) => { void deleteTheme(themeId); } : undefined}
             onRenameUnthemed={canArrange ? (name) => { void renameUnthemed(name); } : undefined}

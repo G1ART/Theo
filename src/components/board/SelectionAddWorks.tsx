@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useActingAs } from "@/context/ActingAsContext";
 import { logBetaEventSync } from "@/lib/beta/logEvent";
 import { formatDisplayName } from "@/lib/identity/format";
@@ -42,6 +42,7 @@ export function SelectionAddWorks({
   onAdded,
   onAddTheme,
   addThemeLabel,
+  extra,
 }: {
   shortlistId: string;
   ownerId: string;
@@ -50,6 +51,8 @@ export function SelectionAddWorks({
   onAdded: () => void;
   onAddTheme?: () => void;
   addThemeLabel?: string;
+  /** Sits on the same row as add-works and add-theme. */
+  extra?: ReactNode;
 }) {
   const { t, locale } = useT();
   const { actingAsProfileId } = useActingAs();
@@ -256,6 +259,7 @@ export function SelectionAddWorks({
             {addThemeLabel}
           </button>
         ) : null}
+        {extra}
       </div>
       {open ? (
         <div className="mt-3 rounded-xl border border-zinc-200 bg-white p-4">

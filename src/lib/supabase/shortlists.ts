@@ -54,6 +54,10 @@ export type ShortlistItemRow = {
     medium_en?: string | null;
     size?: string | null;
     size_unit?: "cm" | "in" | null;
+    width_cm?: number | null;
+    height_cm?: number | null;
+    depth_cm?: number | null;
+    dims_confirmed_at?: string | null;
     artist?: {
       display_name?: string | null;
       display_name_ko?: string | null;
@@ -197,6 +201,15 @@ export async function deleteShortlist(id: string): Promise<{ error: unknown }> {
 
 // ── Items ─────────────────────────────────────────────────────
 
+function artworkCm(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function artworkYear(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
   if (typeof value === "string" && /^\d{3,4}$/.test(value.trim())) return Number(value.trim());
@@ -229,7 +242,7 @@ export async function listShortlistItems(
   const { data, error } = await supabase
     .from("shortlist_items")
     .select(
-      "*, artworks!artwork_id(id, title, title_ko, title_en, artist_id, year, medium, medium_ko, medium_en, size, size_unit, profiles!artist_id(display_name, display_name_ko, display_name_en, username), artwork_images(storage_path, sort_order, view_type)), projects!exhibition_id(id, title, title_ko, title_en)"
+      "*, artworks!artwork_id(id, title, title_ko, title_en, artist_id, year, medium, medium_ko, medium_en, size, size_unit, width_cm, height_cm, depth_cm, dims_confirmed_at, profiles!artist_id(display_name, display_name_ko, display_name_en, username), artwork_images(storage_path, sort_order, view_type)), projects!exhibition_id(id, title, title_ko, title_en)"
     )
     .eq("shortlist_id", shortlistId)
     .order("position")
@@ -249,6 +262,10 @@ export async function listShortlistItems(
           medium_en?: string | null;
           size?: string | null;
           size_unit?: string | null;
+          width_cm?: unknown;
+          height_cm?: unknown;
+          depth_cm?: unknown;
+          dims_confirmed_at?: unknown;
           profiles?: unknown;
           artwork_images?: { storage_path: string | null; sort_order: number | null }[] | null;
         }
@@ -273,6 +290,12 @@ export async function listShortlistItems(
         medium_en: aw.medium_en ?? null,
         size: aw.size ?? null,
         size_unit: aw.size_unit === "cm" || aw.size_unit === "in" ? aw.size_unit : null,
+        width_cm: artworkCm(aw.width_cm),
+        height_cm: artworkCm(aw.height_cm),
+        depth_cm: artworkCm(aw.depth_cm),
+        dims_confirmed_at: typeof aw.dims_confirmed_at === "string" && aw.dims_confirmed_at.trim()
+          ? aw.dims_confirmed_at
+          : null,
         artist: artworkArtist(aw.profiles),
       };
     }

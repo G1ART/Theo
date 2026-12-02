@@ -25,6 +25,18 @@ const root = process.cwd();
   assert.equal(messages.en["boards.theme.unthemedDeleteBlocked"], "Move these works to another theme, or rename this section.");
   assert.equal(messages.ko["boards.arrange.view"], "보기");
   assert.equal(messages.en["boards.arrange.view"], "View");
+  assert.equal(messages.ko["boards.arrange.sort"], "순서");
+  assert.equal(messages.ko["boards.arrange.sort.selection"], "셀렉션 순서");
+  assert.equal(messages.ko["boards.arrange.sort.yearAsc"], "연도 오래된순");
+  assert.equal(messages.ko["boards.arrange.sort.yearDesc"], "연도 최근순");
+  assert.equal(messages.ko["boards.arrange.sort.areaAsc"], "크기 작은순");
+  assert.equal(messages.ko["boards.arrange.sort.areaDesc"], "크기 큰순");
+  assert.equal(messages.en["boards.arrange.sort"], "Order");
+  assert.equal(messages.en["boards.arrange.sort.selection"], "Selection order");
+  assert.equal(messages.en["boards.arrange.sort.yearAsc"], "Year, oldest first");
+  assert.equal(messages.en["boards.arrange.sort.yearDesc"], "Year, newest first");
+  assert.equal(messages.en["boards.arrange.sort.areaAsc"], "Size, smallest first");
+  assert.equal(messages.en["boards.arrange.sort.areaDesc"], "Size, largest first");
 
   assert.equal(arrange.arrangeViewHref("row", { artworkId: "art-1" }), null);
   assert.equal(arrange.arrangeViewHref("row", { artworkId: "art-1", exhibitionId: "ex-1" }), null);
@@ -545,6 +557,69 @@ const root = process.cwd();
   assert.equal(list.includes("draggable={false}"), true);
   assert.equal(list.includes("WebkitUserSelect"), true);
   assert.equal(list.includes('event.preventDefault()'), true);
+
+  const inch = arrange.workAreaCm2({ size: "26x20", sizeUnit: "in" });
+  assert.ok(inch != null && Math.abs(inch - 66.04 * 50.8) < 1e-6);
+  assert.equal(
+    arrange.workAreaCm2({
+      size: "10x10",
+      sizeUnit: "cm",
+      widthCm: 10,
+      heightCm: 20,
+      dimsConfirmedAt: "2026-01-01",
+    }),
+    200,
+  );
+  assert.equal(arrange.workAreaCm2({ size: "91x72" }), null);
+
+  const sortFacts = new Map<string, { year: number | null; areaCm2: number | null }>([
+    ["c1", { year: 2020, areaCm2: 8 }],
+    ["c2", { year: 1990, areaCm2: 2 }],
+    ["c3", { year: 1990, areaCm2: 5 }],
+    ["a", { year: 2010, areaCm2: 9 }],
+    ["b", { year: 2000, areaCm2: null }],
+    ["missing", { year: null, areaCm2: 1 }],
+    ["a1", { year: 1980, areaCm2: 4 }],
+  ]);
+  const sortArt = new Set(["c1", "c2", "c3", "a", "b", "missing", "a1"]);
+  const sortBands = [
+    { themeId: "C", ids: ["c1", "c2", "c3"] },
+    { themeId: null, ids: ["show", "a", "missing", "b"] },
+    { themeId: "A", ids: ["a1"] },
+  ];
+  const byYear = arrange.sortedSelectionGroups(sortBands, sortFacts, sortArt, "yearAsc");
+  assert.deepEqual(byYear.map((group) => [group.themeId, group.ids]), [
+    ["C", ["c2", "c3", "c1"]],
+    [null, ["show", "b", "a", "missing"]],
+    ["A", ["a1"]],
+  ]);
+  assert.deepEqual(arrange.themePositionsFromGroups(byYear), arrange.themePositionsFromGroups(sortBands));
+  const byYearDesc = arrange.sortedSelectionGroups(sortBands, sortFacts, sortArt, "yearDesc");
+  assert.deepEqual(byYearDesc[0].ids, ["c1", "c2", "c3"]);
+  assert.deepEqual(byYearDesc[1].ids, ["show", "a", "b", "missing"]);
+  const byArea = arrange.sortedSelectionGroups(sortBands, sortFacts, sortArt, "areaAsc");
+  assert.deepEqual(byArea[0].ids, ["c2", "c3", "c1"]);
+  assert.deepEqual(byArea[1].ids, ["show", "missing", "a", "b"]);
+  const byAreaDesc = arrange.sortedSelectionGroups(sortBands, sortFacts, sortArt, "areaDesc");
+  assert.deepEqual(byAreaDesc[0].ids, ["c1", "c3", "c2"]);
+  assert.deepEqual(byAreaDesc[1].ids, ["show", "a", "missing", "b"]);
+  const keptOrder = arrange.sortedSelectionGroups(sortBands, sortFacts, sortArt, "selection");
+  assert.deepEqual(keptOrder, sortBands);
+  const flatBands = [{ themeId: null, ids: ["show", "c1", "c2", "missing"] }];
+  const flatYear = arrange.sortedSelectionGroups(flatBands, sortFacts, sortArt, "yearAsc");
+  assert.deepEqual(flatYear, [{ themeId: null, ids: ["show", "c2", "c1", "missing"] }]);
+
+  assert.equal(page.includes("sortedSelectionGroups"), true);
+  assert.equal(page.includes("workAreaCm2"), true);
+  assert.equal(page.includes("boards.arrange.sort"), true);
+  assert.equal(page.includes("setListSort(\"selection\")"), true);
+  const sortApply = page.slice(page.indexOf("const applyListSort"), page.indexOf("const addTheme"));
+  assert.equal(sortApply.includes("persistArrangement"), true);
+  assert.equal(sortApply.includes("fetch("), false);
+  assert.equal(panel.includes("boards.arrange.sort"), false);
+  assert.equal(panel.includes("pdfDisplayedOrder"), true);
+  const addWorks = readFileSync(`${root}/src/components/board/SelectionAddWorks.tsx`, "utf8");
+  assert.equal(addWorks.includes("{extra}"), true);
 
   console.log("selection-arrange: ok");
 })().catch((error) => {
