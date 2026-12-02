@@ -84,6 +84,8 @@ export type SelectionPdfPageInput = {
   image: SelectionPdfImage;
   enlarge: boolean;
   artworkHref: string | null;
+  /** When set, a divider page with this title is inserted before the work. */
+  sectionBreak?: string | null;
 };
 
 export type SelectionPdfInput = {
@@ -165,11 +167,17 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
     dimensions: Math.max(1, ...wrapped.map((row) => row.dimensions.length)),
   });
 
-  const infos: RenderedPageInfo[] = [];
-  const total = input.works.length;
+  const slots: ({ kind: "divider"; title: string } | { kind: "work"; index: number })[] = [];
   for (let index = 0; index < wrapped.length; index++) {
-    const row = wrapped[index];
-    const page = pdf.addPage([mmToPt(pageSize.widthMm), mmToPt(pageSize.heightMm)]);
+    const breakTitle = (input.works[index]?.sectionBreak ?? "").trim();
+    if (breakTitle) slots.push({ kind: "divider", title: breakTitle });
+    slots.push({ kind: "work", index });
+  }
+
+  const infos: RenderedPageInfo[] = [];
+  const total = slots.length;
+  const outline: { title: string; pageIndex: number }[] = [];
+  const paintHeader = (page: PDFPage) => {
     drawHeader(page, {
       koLines,
       enLines,
@@ -182,6 +190,31 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       regular,
       issuerUrl: input.issuerUrl,
     });
+  };
+  for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
+    const slot = slots[slotIndex];
+    const page = pdf.addPage([mmToPt(pageSize.widthMm), mmToPt(pageSize.heightMm)]);
+    paintHeader(page);
+    if (slot.kind === "divider") {
+      drawSectionDivider(page, {
+        title: slot.title,
+        pageWidthMm: pageSize.widthMm,
+        pageHeightMm: pageSize.heightMm,
+        medium,
+      });
+      drawFooter(page, {
+        pageHeightMm: pageSize.heightMm,
+        right,
+        logo,
+        medium,
+        regular,
+        label: pageLabel(slotIndex + 1, total),
+      });
+      outline.push({ title: slot.title, pageIndex: slotIndex });
+      continue;
+    }
+    const index = slot.index;
+    const row = wrapped[index];
     let image;
     try {
       image = await embedPlate(pdf, row.work.image.bytes);
@@ -229,7 +262,7 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       logo,
       medium,
       regular,
-      label: pageLabel(index + 1, total),
+      label: pageLabel(slotIndex + 1, total),
     });
     if (index === 0) {
       page.drawText(FIELD_GLYPHS, {
@@ -240,15 +273,13 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
         color: rgb(1, 1, 1),
       });
     }
+    outline.push({
+      title: row.work.yearLabel ? `${row.work.title} · ${row.work.yearLabel}` : row.work.title,
+      pageIndex: slotIndex,
+    });
   }
 
-  addOutline(
-    pdf,
-    input.works.map((work, index) => ({
-      title: work.yearLabel ? `${work.title} · ${work.yearLabel}` : work.title,
-      pageIndex: index,
-    })),
-  );
+  addOutline(pdf, outline);
   const title = selectionDisplayName(input.selectionKo || input.selectionEn || "Theo Selection");
   pdf.setTitle(title, { showInWindowTitleBar: true });
   pdf.setLanguage(input.language === "en" ? "en-US" : "ko-KR");
@@ -262,6 +293,33 @@ async function embedPlate(pdf: PDFDocument, bytes: Uint8Array) {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) return pdf.embedJpg(bytes);
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50) return pdf.embedPng(bytes);
   throw new Error("image");
+}
+
+function drawSectionDivider(
+  page: PDFPage,
+  input: { title: string; pageWidthMm: number; pageHeightMm: number; medium: PDFFont },
+) {
+  const lines = wrapLines(input.title, mmToPt(bodyMaxWidthMm(input.pageWidthMm)), (value) =>
+    input.medium.widthOfTextAtSize(value, 18),
+  );
+  const firstFromTop = 48;
+  lines.forEach((line, index) => {
+    if (!line) return;
+    page.drawText(line, {
+      font: input.medium,
+      size: 18,
+      x: mmToPt(MARGIN_MM),
+      y: mmToPt(input.pageHeightMm - (firstFromTop + index * TITLE_STEP_MM)),
+      color: rgb(INK.r, INK.g, INK.b),
+    });
+  });
+  const ruleFromTop = firstFromTop + Math.max(0, lines.length - 1) * TITLE_STEP_MM + 4;
+  page.drawLine({
+    start: { x: mmToPt(MARGIN_MM), y: mmToPt(input.pageHeightMm - ruleFromTop) },
+    end: { x: mmToPt(MARGIN_MM + 24), y: mmToPt(input.pageHeightMm - ruleFromTop) },
+    thickness: HEADER_ACCENT_PT,
+    color: rgb(HEADER_ACCENT.r, HEADER_ACCENT.g, HEADER_ACCENT.b),
+  });
 }
 
 function drawHeader(

@@ -10,6 +10,7 @@ import {
   selectionAppendAllowed,
   type SelectionAppendAccess,
 } from "@/lib/shortlists/appendArtworks";
+import type { Group } from "@/lib/shortlists/arrange";
 
 export type ShortlistRow = {
   id: string;
@@ -32,6 +33,8 @@ export type ShortlistItemRow = {
   exhibition_id: string | null;
   note: string | null;
   position: number;
+  /** Null until the selection uses themes. Missing on rows loaded before that column exists. */
+  theme_id?: string | null;
   created_at: string;
   artwork?: {
     id: string;
@@ -698,6 +701,97 @@ export async function removeExhibitionFromShortlist(
     .eq("shortlist_id", shortlistId)
     .eq("exhibition_id", exhibitionId);
   return { error };
+}
+
+// ── Themes and saved order ────────────────────────────────────
+
+export type ShortlistThemeRow = {
+  id: string;
+  shortlist_id: string;
+  name: string;
+  position: number;
+  created_at: string;
+};
+
+export async function listShortlistThemes(
+  shortlistId: string,
+): Promise<{ data: ShortlistThemeRow[]; error: unknown }> {
+  const { data, error } = await supabase
+    .from("shortlist_themes")
+    .select("id, shortlist_id, name, position, created_at")
+    .eq("shortlist_id", shortlistId)
+    .order("position", { ascending: true });
+  if (error) return { data: [], error };
+  return { data: (data ?? []) as ShortlistThemeRow[], error: null };
+}
+
+export async function createShortlistTheme(
+  shortlistId: string,
+  theme: { id: string; name: string; position: number },
+): Promise<{ error: unknown }> {
+  const { error } = await supabase.from("shortlist_themes").insert({
+    id: theme.id,
+    shortlist_id: shortlistId,
+    name: theme.name,
+    position: theme.position,
+  });
+  return { error };
+}
+
+export async function renameShortlistTheme(id: string, name: string): Promise<{ error: unknown }> {
+  const { error } = await supabase.from("shortlist_themes").update({ name }).eq("id", id);
+  return { error };
+}
+
+export async function deleteShortlistTheme(id: string): Promise<{ error: unknown }> {
+  const { error } = await supabase.from("shortlist_themes").delete().eq("id", id);
+  return { error };
+}
+
+function missingArrangementRpc(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { code?: string; message?: string };
+  const message = record.message ?? "";
+  return record.code === "PGRST202" || record.code === "42883" || message.includes("save_shortlist_arrangement");
+}
+
+/**
+ * Writes the flat order and, when the theme migration is applied, each
+ * row's theme. Before that migration, positions still update one band at
+ * a time so a drag is kept.
+ */
+export async function saveShortlistArrangement(
+  shortlistId: string,
+  groups: readonly Group[],
+  themeIds: readonly string[],
+): Promise<{ error: unknown }> {
+  const items: { id: string; position: number; theme_id: string | null }[] = [];
+  let position = 0;
+  for (const group of groups) {
+    for (const id of group.ids) {
+      items.push({ id, position, theme_id: group.themeId });
+      position += 1;
+    }
+  }
+  const themePositions = themeIds.map((id, index) => ({ id, position: index }));
+  const { error } = await supabase.rpc("save_shortlist_arrangement", {
+    p_shortlist_id: shortlistId,
+    p_items: items,
+    p_theme_positions: themePositions,
+  });
+  if (!error) return { error: null };
+  if (!missingArrangementRpc(error)) return { error };
+  for (let index = 0; index < items.length; index += 40) {
+    const slice = items.slice(index, index + 40);
+    const results = await Promise.all(
+      slice.map((row) =>
+        supabase.from("shortlist_items").update({ position: row.position }).eq("id", row.id),
+      ),
+    );
+    const failed = results.find((result) => result.error);
+    if (failed?.error) return { error: failed.error };
+  }
+  return { error: null };
 }
 
 // ── Artist-side aggregate signal ──────────────────────────────

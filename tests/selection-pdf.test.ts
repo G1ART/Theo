@@ -769,6 +769,83 @@ const root = process.cwd();
   assert.equal(imageTargets.printPlacementEnlarge(false, small.width, small.height, "a4"), false);
   assert.equal(imageTargets.printPlacementEnlarge(true, small.width, small.height, "a4"), true);
 
+  const themedPdf = await render.renderSelectionPdf({
+    paper: "a4",
+    selectionKo: "현혜명 셀렉션",
+    selectionEn: "Selected Works",
+    issuerKo: "지원닷아트",
+    issuerEn: "G1.ART",
+    issuerUrl: null,
+    regularFont: regular,
+    mediumFont: medium,
+    logoPng: logo,
+    works: [
+      {
+        id: "plain",
+        title: "앞 작품",
+        yearLabel: "1995",
+        artist: "현혜명 / Hei Myung Hyun",
+        medium: "캔버스에 아크릴 / Acrylic on canvas",
+        dimensions: "30 × 30 cm",
+        priceText: null,
+        fxLine1: null,
+        fxLine2: null,
+        image: { bytes: images[0] },
+        enlarge: false,
+        artworkHref: null,
+        sectionBreak: null,
+      },
+      {
+        id: "painted",
+        title: "뒤 작품",
+        yearLabel: "2022",
+        artist: "현혜명 / Hei Myung Hyun",
+        medium: "캔버스에 아크릴 / Acrylic on canvas",
+        dimensions: "40 × 40 cm",
+        priceText: null,
+        fxLine1: null,
+        fxLine2: null,
+        image: { bytes: images[0] },
+        enlarge: false,
+        artworkHref: null,
+        sectionBreak: "회화",
+      },
+    ],
+  });
+  const themedDoc = await pdfjs.getDocument({ data: themedPdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  assert.equal(themedDoc.numPages, 3);
+  assert.equal(themedPdf.pages.length, 2);
+  const themedOutline = await themedDoc.getOutline();
+  assert.deepEqual(themedOutline?.map((item) => item.title), ["앞 작품 · 1995", "회화", "뒤 작품 · 2022"]);
+  const readPage = async (pageNumber: number) => {
+    const themedPage = await themedDoc.getPage(pageNumber);
+    const content = await themedPage.getTextContent();
+    return content.items
+      .filter((item): item is typeof item & { str: string; transform: number[] } => "str" in item && item.str.length > 0)
+      .map((item) => ({
+        str: item.str,
+        x: (item.transform[4] * 25.4) / 72,
+        baseline: (item.transform[5] * 25.4) / 72,
+        size: Math.hypot(item.transform[2], item.transform[3]) || Math.abs(item.transform[0]),
+      }));
+  };
+  const firstPageLines = await readPage(1);
+  assert.equal(firstPageLines.some((line) => line.str.includes("테마 없음")), false);
+  assert.equal(firstPageLines.some((line) => line.str === "회화"), false);
+  const firstTitle = firstPageLines.find((line) => line.str === "앞 작품");
+  assert.ok(firstTitle);
+  assert.ok(Math.abs(firstTitle.baseline - 76) < 0.05);
+  const dividerLines = await readPage(2);
+  const dividerTitle = dividerLines.find((line) => line.str === "회화");
+  assert.ok(dividerTitle);
+  assert.ok(Math.abs(dividerTitle.x - 21) < 0.05);
+  assert.ok(Math.abs(dividerTitle.size - 18) < 0.05);
+  assert.equal(dividerLines.some((line) => line.str.includes("테마 없음")), false);
+  assert.equal(dividerLines.some((line) => line.str === "뒤 작품"), false);
+  const thirdTitle = (await readPage(3)).find((line) => line.str === "뒤 작품");
+  assert.ok(thirdTitle);
+  assert.ok(Math.abs(thirdTitle.baseline - 76) < 0.05);
+
   console.log("selection-pdf: ok");
 })().catch((error) => {
   console.error(error);

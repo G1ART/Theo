@@ -1,13 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useActingAs } from "@/context/ActingAsContext";
 import { useT } from "@/lib/i18n/useT";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { supabase } from "@/lib/supabase/client";
+import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
 import { selectionDisplayName } from "@/lib/selectionPdf/caption";
 import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
-import { sortWorks, type SortKey } from "@/lib/selectionPdf/order";
+import { type SortKey } from "@/lib/selectionPdf/order";
+import {
+  groupsFrom,
+  orderSelectionItems,
+  pdfPageCount,
+  pdfSections,
+  sameIds,
+  sortWithinThemes,
+  type Group,
+} from "@/lib/shortlists/arrange";
 
 type PlanWork = {
   id: string;
@@ -28,6 +38,7 @@ type PlanWork = {
   dimensionUnclear: boolean;
   areaCm2: number | null;
   hasImage: boolean;
+  themeId: string | null;
   shareable: "blank" | "usd" | "krw" | "unsupported";
   publicAmount: number | null;
   canSetIssuePrice: boolean;
@@ -38,7 +49,18 @@ type Plan = {
   exhibitionCount: number;
   selectionTitle: string;
   issuer: { ko: string; en: string; website: string | null };
+  themes?: { id: string; name: string; position: number }[];
   works: PlanWork[];
+};
+
+type PanelItem = {
+  itemId: string;
+  artworkId: string | null;
+  title: string | null;
+  imagePath: string | null;
+  themeId: string | null;
+  position: number;
+  createdAt: string;
 };
 
 type CaptionDraft = {
@@ -54,9 +76,15 @@ const SORTS: SortKey[] = ["selection", "yearAsc", "yearDesc", "areaAsc", "areaDe
 export function SelectionPdfPanel({
   shortlistId,
   items,
+  themes = [],
+  canEdit = false,
+  onPersist,
 }: {
   shortlistId: string;
-  items: { artworkId: string | null; title: string | null; imagePath: string | null }[];
+  items: PanelItem[];
+  themes?: { id: string; name: string; position: number }[];
+  canEdit?: boolean;
+  onPersist?: (groups: Group[], themeIds: string[]) => void;
 }) {
   const { t, locale } = useT();
   const { actingAsProfileId } = useActingAs();
@@ -64,8 +92,12 @@ export function SelectionPdfPanel({
   const [plan, setPlan] = useState<Plan | null>(null);
   const [loading, setLoading] = useState(false);
   const [order, setOrder] = useState<string[]>([]);
+  const [themeOf, setThemeOf] = useState<Record<string, string | null>>({});
+  const [themeOrder, setThemeOrder] = useState<string[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<SortKey>("selection");
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
   const [paper, setPaper] = useState<"a4" | "letter">("a4");
   const [includeKrw, setIncludeKrw] = useState(false);
   const [selectionKo, setSelectionKo] = useState("");
@@ -113,6 +145,8 @@ export function SelectionPdfPanel({
     }
     setPlan(json);
     setOrder(json.works.map((work) => work.id));
+    setThemeOf(Object.fromEntries(json.works.map((work) => [work.id, work.themeId ?? null])));
+    setThemeOrder([...(json.themes ?? [])].sort((a, b) => a.position - b.position).map((theme) => theme.id));
     setChecked(new Set(json.works.filter((work) => work.available && work.hasImage).map((work) => work.id)));
     const selectionTitle = selectionDisplayName(json.selectionTitle ?? "");
     setSelectionKo(/[가-힣]/.test(selectionTitle) ? selectionTitle : "");
@@ -134,37 +168,90 @@ export function SelectionPdfPanel({
   }, [open, plan, loadPlan]);
 
   const byId = useMemo(() => new Map((plan?.works ?? []).map((work) => [work.id, work])), [plan]);
+  const themeNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const theme of themes) names.set(theme.id, theme.name);
+    for (const theme of plan?.themes ?? []) {
+      if (!names.has(theme.id)) names.set(theme.id, theme.name);
+    }
+    return names;
+  }, [plan, themes]);
+  const savedKey = `${items.map((item) => `${item.itemId}:${item.themeId ?? ""}:${item.position}`).join("|")}#${themes
+    .map((theme) => `${theme.id}:${theme.position}`)
+    .join("|")}`;
+
+  useEffect(() => {
+    if (!plan) return;
+    if (sortRef.current === "manual") {
+      const incoming = [...themes].sort((a, b) => a.position - b.position).map((theme) => theme.id);
+      setThemeOrder((prev) => {
+        const kept = prev.filter((id) => incoming.includes(id));
+        const extra = incoming.filter((id) => !kept.includes(id));
+        const next = [...kept, ...extra];
+        return sameIds(prev, next) ? prev : next;
+      });
+      return;
+    }
+    const allowed = new Set(plan.works.map((work) => work.id));
+    const saved = savedArtworkState(items, themes, allowed);
+    const themed = saved.themeIds.length > 0;
+    const nextOrder = sort === "selection"
+      ? saved.ids
+      : sortWithinThemes(
+        groupsFrom(
+          saved.ids.map((id) => ({ id, themeId: saved.themeOf[id] ?? null })),
+          saved.themeIds,
+        ).map((band) => ({
+          themeId: band.themeId,
+          items: band.ids.flatMap((id) => {
+            const work = byId.get(id);
+            if (!work) return [];
+            return [{ id, year: work.year, areaCm2: work.areaCm2 }];
+          }),
+        })),
+        sort,
+        themed,
+      ).flatMap((band) => band.items.map((item) => item.id));
+    setOrder((prev) => (sameIds(prev, nextOrder) ? prev : nextOrder));
+    setThemeOrder((prev) => (sameIds(prev, saved.themeIds) ? prev : saved.themeIds));
+    setThemeOf((prev) => {
+      const next = saved.themeOf;
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length === nextKeys.length && nextKeys.every((id) => prev[id] === next[id])) return prev;
+      return next;
+    });
+  }, [byId, items, plan, savedKey, sort, themes]);
+
   const selectedIds = order.filter((id) => checked.has(id));
+  const themeList = themeOrder.flatMap((id) => {
+    const name = themeNames.get(id);
+    return name == null ? [] : [{ id, name }];
+  });
+  const themeMap = useMemo(() => new Map(Object.entries(themeOf)), [themeOf]);
+  const sections = useMemo(
+    () => pdfSections(selectedIds, themeMap, themeList),
+    [selectedIds, themeList, themeMap],
+  );
   const countLabel = t("boards.pdf.count")
     .replace("{n}", String(selectedIds.length))
-    .replace("{pages}", String(selectedIds.length));
+    .replace("{pages}", String(pdfPageCount(sections)));
 
   const applySort = (next: SortKey) => {
     setSort(next);
-    if (!plan || next === "manual") return;
-    const sorted = sortWorks(
-      plan.works.map((work) => ({
-        ...work,
-        year: work.year,
-        areaCm2: work.areaCm2,
-        selectionIndex: work.selectionIndex,
-      })),
-      next,
-    );
-    setOrder(sorted.map((work) => work.id));
   };
 
-  const move = (id: string, dir: -1 | 1) => {
+  const arrangePdf = (nextGroups: Group[], nextThemeIds: string[]) => {
     setSort("manual");
-    setOrder((prev) => {
-      const index = prev.indexOf(id);
-      const target = index + dir;
-      if (index < 0 || target < 0 || target >= prev.length) return prev;
-      const copy = [...prev];
-      const [row] = copy.splice(index, 1);
-      copy.splice(target, 0, row);
-      return copy;
-    });
+    sortRef.current = "manual";
+    const nextThemeOf: Record<string, string | null> = {};
+    for (const group of nextGroups) {
+      for (const id of group.ids) nextThemeOf[id] = group.themeId;
+    }
+    setOrder(nextGroups.flatMap((group) => group.ids));
+    setThemeOf(nextThemeOf);
+    setThemeOrder(nextThemeIds);
+    if (canEdit) onPersist?.(nextGroups, nextThemeIds);
   };
 
   const generate = async () => {
@@ -192,7 +279,8 @@ export function SelectionPdfPanel({
       body: JSON.stringify({
         mode: "pdf",
         revision: plan.revision,
-        artworkIds: selectedIds,
+        artworkIds: sections.flatMap((section) => section.ids),
+        sections: sections.map((section) => ({ title: section.title, ids: section.ids })),
         paper,
         includeKrw,
         selectionTitleKo: selectionKo,
@@ -366,33 +454,55 @@ export function SelectionPdfPanel({
                 <Field label={t("boards.pdf.issuerKo")} value={issuerKo} onChange={setIssuerKo} />
                 <Field label={t("boards.pdf.issuerEn")} value={issuerEn} onChange={setIssuerEn} />
               </div>
-              <ul className="mb-3 divide-y divide-zinc-100 border-y border-zinc-100">
-                {order.map((id) => {
-                  const work = byId.get(id);
-                  if (!work) return null;
-                  const thumb = thumbs.get(id);
-                  const note = pageNotes.find((page) => page.id === id);
-                  return (
-                    <li key={id} className="flex gap-2 py-2">
+              <div className="mb-3">
+                <SelectionArrangeList
+                  rows={order.flatMap((id) => {
+                    const work = byId.get(id);
+                    if (!work) return [];
+                    const thumb = thumbs.get(id);
+                    return [{
+                      id,
+                      title: work.title || t("boards.unavailableWork"),
+                      imageUrl: thumb ? getArtworkImageUrl(thumb, SELECTION_SCREEN_VARIANT) : null,
+                      themeId: themeOf[id] ?? null,
+                    }];
+                  })}
+                  themes={themeList}
+                  canEdit
+                  countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
+                  noneLabel={t("boards.theme.none")}
+                  addLabel={t("boards.theme.add")}
+                  deleteLabel={t("boards.theme.delete")}
+                  collapseLabel={t("boards.theme.collapse")}
+                  expandLabel={t("boards.theme.expand")}
+                  upLabel={t("boards.pdf.up")}
+                  downLabel={t("boards.pdf.down")}
+                  onArrange={arrangePdf}
+                  renderLeading={(row) => {
+                    const work = byId.get(row.id);
+                    return (
                       <input
                         type="checkbox"
                         className="mt-1"
-                        checked={checked.has(id)}
-                        disabled={!work.available || !work.hasImage}
+                        checked={checked.has(row.id)}
+                        disabled={!work?.available || !work.hasImage}
                         onChange={(event) => {
                           setChecked((prev) => {
                             const next = new Set(prev);
-                            if (event.target.checked) next.add(id);
-                            else next.delete(id);
+                            if (event.target.checked) next.add(row.id);
+                            else next.delete(row.id);
                             return next;
                           });
                         }}
                       />
-                      <div className="h-12 w-12 shrink-0 overflow-hidden rounded bg-zinc-100">
-                        {thumb ? <img src={getArtworkImageUrl(thumb, SELECTION_SCREEN_VARIANT)} alt="" className="h-full w-full object-cover" /> : null}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm text-zinc-900">{work.title || t("boards.unavailableWork")}</p>
+                    );
+                  }}
+                  renderBody={(row) => {
+                    const work = byId.get(row.id);
+                    if (!work) return null;
+                    const note = pageNotes.find((page) => page.id === row.id);
+                    return (
+                      <>
                         <p className="text-xs text-zinc-500">
                           {work.yearLabel || t("boards.pdf.yearUnknown")}
                           {work.dimensions ? ` · ${work.dimensions}` : work.dimensionUnclear ? ` · ${t("boards.pdf.dimUnclear")}` : ""}
@@ -411,12 +521,12 @@ export function SelectionPdfPanel({
                           <label className="mt-1 flex items-center gap-1 text-xs text-zinc-600">
                             <input
                               type="checkbox"
-                              checked={enlarge.has(id)}
+                              checked={enlarge.has(row.id)}
                               onChange={(event) => {
                                 setEnlarge((prev) => {
                                   const next = new Set(prev);
-                                  if (event.target.checked) next.add(id);
-                                  else next.delete(id);
+                                  if (event.target.checked) next.add(row.id);
+                                  else next.delete(row.id);
                                   return next;
                                 });
                               }}
@@ -424,29 +534,25 @@ export function SelectionPdfPanel({
                             {t("boards.pdf.lowRes").replace("{ppi}", String(note.ppi))}
                           </label>
                         ) : null}
-                        {openCaption === id ? (
+                        {openCaption === row.id ? (
                           <div className="mt-2 grid gap-1">
-                            <Field label={t("boards.pdf.mediumKo")} value={captions[id]?.mediumKo ?? work.mediumKo} onChange={(value) => setCaption(setCaptions, id, work, "mediumKo", value)} />
-                            <Field label={t("boards.pdf.mediumEn")} value={captions[id]?.mediumEn ?? work.mediumEn} onChange={(value) => setCaption(setCaptions, id, work, "mediumEn", value)} />
-                            <Field label={t("boards.pdf.dimensions")} value={captions[id]?.dimensions ?? work.dimensions} onChange={(value) => setCaption(setCaptions, id, work, "dimensions", value)} />
+                            <Field label={t("boards.pdf.mediumKo")} value={captions[row.id]?.mediumKo ?? work.mediumKo} onChange={(value) => setCaption(setCaptions, row.id, work, "mediumKo", value)} />
+                            <Field label={t("boards.pdf.mediumEn")} value={captions[row.id]?.mediumEn ?? work.mediumEn} onChange={(value) => setCaption(setCaptions, row.id, work, "mediumEn", value)} />
+                            <Field label={t("boards.pdf.dimensions")} value={captions[row.id]?.dimensions ?? work.dimensions} onChange={(value) => setCaption(setCaptions, row.id, work, "dimensions", value)} />
                             {work.canSetIssuePrice && work.shareable !== "usd" && work.shareable !== "krw" ? (
-                              <Field label={t("boards.pdf.issuePrice")} value={prices[id] ?? ""} onChange={(value) => setPrices((prev) => ({ ...prev, [id]: value }))} />
+                              <Field label={t("boards.pdf.issuePrice")} value={prices[row.id] ?? ""} onChange={(value) => setPrices((prev) => ({ ...prev, [row.id]: value }))} />
                             ) : null}
                           </div>
                         ) : (
-                          <button type="button" className="mt-1 text-xs text-zinc-500 underline" onClick={() => setOpenCaption(id)}>
+                          <button type="button" className="mt-1 text-xs text-zinc-500 underline" onClick={() => setOpenCaption(row.id)}>
                             {t("boards.pdf.wording")}
                           </button>
                         )}
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <button type="button" className="text-xs text-zinc-500" onClick={() => move(id, -1)}>{t("boards.pdf.up")}</button>
-                        <button type="button" className="text-xs text-zinc-500" onClick={() => move(id, 1)}>{t("boards.pdf.down")}</button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                      </>
+                    );
+                  }}
+                />
+              </div>
               {error ? <p className="mb-2 text-sm text-red-600">{error}</p> : null}
               <div className="flex flex-wrap gap-2">
                 <button
@@ -472,6 +578,38 @@ export function SelectionPdfPanel({
       )}
     </div>
   );
+}
+
+function savedArtworkState(
+  items: readonly PanelItem[],
+  themes: readonly { id: string; position: number }[],
+  allowed: ReadonlySet<string>,
+) {
+  const ordered = orderSelectionItems(
+    items.flatMap((item) =>
+      item.artworkId && allowed.has(item.artworkId)
+        ? [{
+          id: item.artworkId,
+          position: item.position,
+          createdAt: item.createdAt,
+          themeId: item.themeId,
+        }]
+        : [],
+    ),
+    themes,
+  );
+  const ids = ordered.map((row) => row.id);
+  const seen = new Set(ids);
+  for (const id of allowed) {
+    if (!seen.has(id)) ids.push(id);
+  }
+  const themeOf: Record<string, string | null> = {};
+  for (const row of ordered) themeOf[row.id] = row.themeId ?? null;
+  return {
+    ids,
+    themeOf,
+    themeIds: [...themes].sort((a, b) => a.position - b.position).map((theme) => theme.id),
+  };
 }
 
 function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {

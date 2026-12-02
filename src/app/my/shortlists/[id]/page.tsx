@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useActingAs } from "@/context/ActingAsContext";
 import { useParams, usePathname } from "next/navigation";
 import { setExhibitionBack } from "@/lib/exhibitionBack";
 import { setArtworkBack } from "@/lib/artworkBack";
@@ -25,6 +26,11 @@ import {
   getShortlist,
   listShortlistItems,
   listShortlistCollaborators,
+  listShortlistThemes,
+  createShortlistTheme,
+  renameShortlistTheme,
+  deleteShortlistTheme,
+  saveShortlistArrangement,
   removeShortlistItem,
   updateShortlist,
   addCollaborator,
@@ -35,20 +41,34 @@ import {
   type ShortlistRow,
   type ShortlistItemRow,
   type ShortlistCollaboratorRow,
+  type ShortlistThemeRow,
 } from "@/lib/supabase/shortlists";
 import { RoomVisibilityPill } from "@/components/visibility/RoomVisibilityPill";
 import { HangShortlistInSpaceCta } from "@/components/simulation/HangShortlistInSpaceCta";
 import { SelectionPdfPanel } from "@/components/board/SelectionPdfPanel";
 import { SelectionAddWorks } from "@/components/board/SelectionAddWorks";
+import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
+import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
+import {
+  groupsFrom,
+  orderSelectionItems,
+  placeArtworks,
+  type Group,
+} from "@/lib/shortlists/arrange";
+import { supabase } from "@/lib/supabase/client";
 
 function ShortlistDetailContent() {
   const { t, locale } = useT();
+  const { actingAsProfileId } = useActingAs();
   const params = useParams();
   const pathname = usePathname();
   const id = typeof params.id === "string" ? params.id : "";
   const [shortlist, setShortlist] = useState<ShortlistRow | null>(null);
   const [items, setItems] = useState<ShortlistItemRow[]>([]);
+  const [themes, setThemes] = useState<ShortlistThemeRow[]>([]);
   const [collaborators, setCollaborators] = useState<ShortlistCollaboratorRow[]>([]);
+  const [actorId, setActorId] = useState<string | null>(null);
+  const [arrangeError, setArrangeError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -78,13 +98,15 @@ function ShortlistDetailContent() {
   const refresh = useCallback(async () => {
     if (!id) return;
     setLoading(true);
-    const [{ data: sl }, { data: it }, { data: co }] = await Promise.all([
+    const [{ data: sl }, { data: it }, { data: co }, { data: themeRows }] = await Promise.all([
       getShortlist(id),
       listShortlistItems(id),
       listShortlistCollaborators(id),
+      listShortlistThemes(id),
     ]);
     setShortlist(sl);
     setItems(it);
+    setThemes(themeRows);
     setCollaborators(co);
     if (sl) { setTitleDraft(sl.title); setDescDraft(sl.description ?? ""); }
     setLoading(false);
@@ -97,9 +119,19 @@ function ShortlistDetailContent() {
   }, [id]);
 
   useEffect(() => {
-    const t = requestAnimationFrame(() => { void refresh(); });
-    return () => cancelAnimationFrame(t);
+    const frame = requestAnimationFrame(() => { void refresh(); });
+    return () => cancelAnimationFrame(frame);
   }, [refresh]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!cancelled) setActorId(data.session?.user?.id ?? null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleSaveTitle = useCallback(async () => {
     if (!id || !titleDraft.trim()) return;
@@ -166,6 +198,96 @@ function ShortlistDetailContent() {
     await removeCollaborator(target);
     setCollaborators((prev) => prev.filter((c) => c.id !== target));
   }, [pendingRemoveCollabId]);
+
+  const editorIds = useMemo(
+    () => collaborators.filter((collaborator) => collaborator.role === "editor").map((collaborator) => collaborator.profile_id),
+    [collaborators],
+  );
+  const canArrange = Boolean(shortlist) && selectionAppendAllowed({
+    actorId,
+    ownerId: shortlist?.owner_id ?? "",
+    editorIds,
+    actingAsOwner: Boolean(actingAsProfileId && shortlist && actingAsProfileId === shortlist.owner_id),
+  });
+
+  const persistArrangement = useCallback(async (groups: Group[], themeIds: string[]) => {
+    setItems((prev) => applyItemGroups(prev, groups));
+    setThemes((prev) => {
+      const byId = new Map(prev.map((theme) => [theme.id, theme]));
+      return themeIds.flatMap((themeId, index) => {
+        const theme = byId.get(themeId);
+        return theme ? [{ ...theme, position: index }] : [];
+      });
+    });
+    if (!id) return;
+    const { error } = await saveShortlistArrangement(id, groups, themeIds);
+    setArrangeError(Boolean(error));
+  }, [id]);
+
+  const addTheme = useCallback(async () => {
+    if (!id || !canArrange) return;
+    const themeId = crypto.randomUUID();
+    const name = t("boards.theme.newName");
+    const position = themes.length;
+    const optimistic: ShortlistThemeRow = {
+      id: themeId,
+      shortlist_id: id,
+      name,
+      position,
+      created_at: new Date().toISOString(),
+    };
+    setThemes((prev) => [...prev, optimistic]);
+    const { error } = await createShortlistTheme(id, { id: themeId, name, position });
+    if (error) {
+      setThemes((prev) => prev.filter((theme) => theme.id !== themeId));
+      setArrangeError(true);
+    }
+  }, [canArrange, id, t, themes.length]);
+
+  const renameTheme = useCallback(async (themeId: string, name: string) => {
+    const trimmed = name.trim().slice(0, 80);
+    if (!trimmed) return;
+    setThemes((prev) => prev.map((theme) => (theme.id === themeId ? { ...theme, name: trimmed } : theme)));
+    const { error } = await renameShortlistTheme(themeId, trimmed);
+    if (error) setArrangeError(true);
+  }, []);
+
+  const deleteTheme = useCallback(async (themeId: string) => {
+    setThemes((prev) => prev.filter((theme) => theme.id !== themeId));
+    const { error } = await deleteShortlistTheme(themeId);
+    if (error) setArrangeError(true);
+  }, []);
+
+  const persistArtworks = useCallback((artworkGroups: Group[], themeIds: string[]) => {
+    const artworkItemIds = new Set(items.flatMap((item) => (item.artwork_id ? [item.id] : [])));
+    const itemIdByArtwork = new Map(
+      items.flatMap((item) => (item.artwork_id ? [[item.artwork_id, item.id] as const] : [])),
+    );
+    const mapped = artworkGroups.map((group) => ({
+      themeId: group.themeId,
+      ids: group.ids.flatMap((artworkId) => {
+        const itemId = itemIdByArtwork.get(artworkId);
+        return itemId ? [itemId] : [];
+      }),
+    }));
+    const current = groupsFrom(
+      items.map((item) => ({ id: item.id, themeId: item.theme_id ?? null })),
+      themeIds,
+    );
+    void persistArrangement(placeArtworks(current, mapped, artworkItemIds), themeIds);
+  }, [items, persistArrangement]);
+
+  const orderedItems = useMemo(
+    () => orderSelectionItems(
+      items.map((item) => ({
+        ...item,
+        themeId: item.theme_id ?? null,
+        createdAt: item.created_at,
+      })),
+      themes,
+    ),
+    [items, themes],
+  );
 
   if (loading) {
     return (
@@ -298,12 +420,19 @@ function ShortlistDetailContent() {
       {/* Share */}
       <SelectionPdfPanel
         shortlistId={id}
+        canEdit={canArrange}
+        themes={themes.map((theme) => ({ id: theme.id, name: theme.name, position: theme.position }))}
+        onPersist={persistArtworks}
         items={items.map((item) => ({
+          itemId: item.id,
           artworkId: item.artwork_id,
           title: item.artwork
             ? pickLocalizedArtworkTitle(item.artwork, locale) || item.artwork.title
             : null,
           imagePath: item.artwork?.image_path ?? null,
+          themeId: item.theme_id ?? null,
+          position: item.position,
+          createdAt: item.created_at,
         }))}
       />
 
@@ -382,69 +511,74 @@ function ShortlistDetailContent() {
       <SelectionAddWorks
         shortlistId={id}
         ownerId={shortlist.owner_id}
-        editorIds={collaborators.filter((c) => c.role === "editor").map((c) => c.profile_id)}
+        editorIds={editorIds}
         savedArtworkIds={savedArtworkIds}
         onAdded={() => {
           void reloadItems();
         }}
       />
 
-      {/* Items grid */}
       {items.length === 0 ? (
         <div data-tour="board-detail-items" className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/70 p-6 text-center">
           <p className="text-sm text-zinc-600">{t("boards.empty")}</p>
           <p className="mt-1 text-xs text-zinc-500">{t("boards.emptyHint")}</p>
         </div>
       ) : (
-        <div data-tour="board-detail-items" className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-          {items.map((item) => {
-            const artworkTitle = item.artwork
-              ? pickLocalizedArtworkTitle(item.artwork, locale) ||
-                item.artwork.title
-              : null;
-            const exhibitionTitle = item.exhibition
-              ? pickLocalizedTitle(item.exhibition, locale) ||
-                item.exhibition.title
-              : null;
-            return (
-            <div key={item.id} className="group relative rounded-lg border border-zinc-200 bg-white p-2">
-              {item.artwork_id && item.artwork ? (
-                <Link href={`/artwork/${item.artwork_id}`} onClick={() => setArtworkBack()}>
-                  <div className="aspect-square overflow-hidden rounded bg-zinc-100">
-                    {item.artwork.image_path ? (
-                      <img
-                        src={getArtworkImageUrl(item.artwork.image_path, SELECTION_SCREEN_VARIANT)}
-                        alt={artworkTitle ?? ""}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-xs text-zinc-400">
-                        {artworkTitle ?? "—"}
-                      </div>
-                    )}
-                  </div>
-                  <p className="mt-1 truncate text-sm font-medium text-zinc-800">{artworkTitle ?? "Untitled"}</p>
-                </Link>
-              ) : item.exhibition_id && item.exhibition ? (
-                <Link
-                  href={`/e/${item.exhibition_id}`}
-                  onClick={() => setExhibitionBack()}
-                >
-                  <p className="text-sm font-medium text-zinc-800">{exhibitionTitle ?? "Exhibition"}</p>
-                </Link>
-              ) : item.artwork_id ? (
-                <div>
-                  <div className="flex aspect-square items-center justify-center rounded bg-zinc-100 px-3 text-center text-xs text-zinc-400">
-                    {t("boards.unavailableWorkHint")}
-                  </div>
-                  <p className="mt-1 truncate text-sm font-medium text-zinc-500">{t("boards.unavailableWork")}</p>
-                </div>
-              ) : null}
-              {item.note && <p className="mt-0.5 text-xs text-zinc-500">{item.note}</p>}
-              <button type="button" onClick={() => setPendingRemoveItemId(item.id)} className="absolute right-1 top-1 hidden rounded bg-white/80 px-1.5 py-0.5 text-xs text-red-500 hover:bg-red-50 group-hover:block">×</button>
-            </div>
-            );
-          })}
+        <div data-tour="board-detail-items">
+          {arrangeError ? <p className="mb-2 text-xs text-red-600">{t("boards.theme.saveFailed")}</p> : null}
+          <SelectionArrangeList
+            rows={orderedItems.map((item) => ({
+              id: item.id,
+              title: itemTitle(item, locale, t),
+              imageUrl: item.artwork?.image_path
+                ? getArtworkImageUrl(item.artwork.image_path, SELECTION_SCREEN_VARIANT)
+                : null,
+              themeId: item.theme_id ?? null,
+            }))}
+            themes={[...themes].sort((a, b) => a.position - b.position).map((theme) => ({ id: theme.id, name: theme.name }))}
+            canEdit={canArrange}
+            countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
+            noneLabel={t("boards.theme.none")}
+            addLabel={t("boards.theme.add")}
+            deleteLabel={t("boards.theme.delete")}
+            collapseLabel={t("boards.theme.collapse")}
+            expandLabel={t("boards.theme.expand")}
+            upLabel={t("boards.pdf.up")}
+            downLabel={t("boards.pdf.down")}
+            onArrange={(groups, themeIds) => { void persistArrangement(groups, themeIds); }}
+            onAddTheme={canArrange ? () => { void addTheme(); } : undefined}
+            onRenameTheme={canArrange ? (themeId, name) => { void renameTheme(themeId, name); } : undefined}
+            onDeleteTheme={canArrange ? (themeId) => { void deleteTheme(themeId); } : undefined}
+            renderTitle={(row) => {
+              const item = items.find((entry) => entry.id === row.id);
+              if (!item) return row.title;
+              if (item.artwork_id && item.artwork) {
+                return (
+                  <Link href={`/artwork/${item.artwork_id}`} onClick={() => setArtworkBack()} className="block truncate text-sm text-zinc-900">
+                    {row.title}
+                  </Link>
+                );
+              }
+              if (item.exhibition_id && item.exhibition) {
+                return (
+                  <Link href={`/e/${item.exhibition_id}`} onClick={() => setExhibitionBack()} className="block truncate text-sm text-zinc-900">
+                    {row.title}
+                  </Link>
+                );
+              }
+              return <p className="truncate text-sm text-zinc-500">{row.title}</p>;
+            }}
+            renderBody={(row) => {
+              const item = items.find((entry) => entry.id === row.id);
+              if (!item?.note) return null;
+              return <p className="text-xs text-zinc-500">{item.note}</p>;
+            }}
+            renderTrailing={(row) => (
+              <button type="button" onClick={() => setPendingRemoveItemId(row.id)} className="self-start text-xs text-zinc-400 hover:text-red-600">
+                ×
+              </button>
+            )}
+          />
         </div>
       )}
       <ConfirmActionDialog
@@ -484,6 +618,41 @@ function ShortlistDetailContent() {
       />
     </main>
   );
+}
+
+function itemTitle(
+  item: ShortlistItemRow,
+  locale: "en" | "ko",
+  translate: (key: string) => string,
+): string {
+  if (item.artwork) {
+    return pickLocalizedArtworkTitle(item.artwork, locale) || item.artwork.title || "Untitled";
+  }
+  if (item.exhibition) {
+    return pickLocalizedTitle(item.exhibition, locale) || item.exhibition.title || "Exhibition";
+  }
+  if (item.artwork_id) return translate("boards.unavailableWork");
+  return "—";
+}
+
+function applyItemGroups(items: ShortlistItemRow[], groups: readonly Group[]): ShortlistItemRow[] {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const next: ShortlistItemRow[] = [];
+  let position = 0;
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const itemId of group.ids) {
+      const item = byId.get(itemId);
+      if (!item || seen.has(itemId)) continue;
+      seen.add(itemId);
+      next.push({ ...item, position: position++, theme_id: group.themeId });
+    }
+  }
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    next.push({ ...item, position: position++ });
+  }
+  return next;
 }
 
 export default function ShortlistDetailPage() {

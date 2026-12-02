@@ -29,6 +29,7 @@ import {
 } from "@/lib/selectionPdf/money";
 import { SELECTION_PDF_MAX_WORKS, printPlacementEnlarge } from "@/lib/selectionPdf/imageTargets";
 import { loadSelectionPrintImages } from "@/lib/selectionPdf/images";
+import { normalizePdfSections, sectionBreaks, type PdfSection } from "@/lib/shortlists/arrange";
 import { resolveArtworkIds, revisionPayload } from "@/lib/selectionPdf/order";
 import { renderSelectionPdf, SelectionImageError, type SelectionPdfPageInput } from "@/lib/selectionPdf/render";
 import { readFile } from "fs/promises";
@@ -80,34 +81,99 @@ function revisionOf(works: readonly PlanWork[]): string {
   return createHash("sha256").update(revisionPayload(works)).digest("hex");
 }
 
-async function loadItems(supabase: SupabaseClient, shortlistId: string): Promise<RawSelectionItem[]> {
-  const all: RawSelectionItem[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+function missingThemeColumn(error: { message?: string; code?: string } | null): boolean {
+  const message = error?.message ?? "";
+  return error?.code === "42703" || error?.code === "PGRST204" || message.includes("theme_id");
+}
+
+async function fetchItemPage(
+  supabase: SupabaseClient,
+  shortlistId: string,
+  from: number,
+  withTheme: boolean,
+) {
+  if (withTheme) {
+    return supabase
       .from("shortlist_items")
-      .select("artwork_id, exhibition_id, position, created_at")
+      .select("artwork_id, exhibition_id, position, created_at, theme_id")
       .eq("shortlist_id", shortlistId)
       .order("position", { ascending: true })
       .order("created_at", { ascending: true })
       .range(from, from + PAGE - 1);
-    if (error) throw new Error("items");
-    const rows = data ?? [];
-    for (const row of rows as {
+  }
+  return supabase
+    .from("shortlist_items")
+    .select("artwork_id, exhibition_id, position, created_at")
+    .eq("shortlist_id", shortlistId)
+    .order("position", { ascending: true })
+    .order("created_at", { ascending: true })
+    .range(from, from + PAGE - 1);
+}
+
+async function loadItems(supabase: SupabaseClient, shortlistId: string): Promise<RawSelectionItem[]> {
+  const all: RawSelectionItem[] = [];
+  let withTheme = true;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await fetchItemPage(supabase, shortlistId, from, withTheme);
+    if (error) {
+      if (from === 0 && withTheme && missingThemeColumn(error)) {
+        withTheme = false;
+        from = -PAGE;
+        continue;
+      }
+      throw new Error("items");
+    }
+    const rows = (data ?? []) as {
       artwork_id: string | null;
       exhibition_id: string | null;
       position: number | null;
       created_at: string | null;
-    }[]) {
+      theme_id?: string | null;
+    }[];
+    for (const row of rows) {
       all.push({
         artworkId: row.artwork_id,
         exhibitionId: row.exhibition_id,
         position: row.position ?? 0,
         createdAt: row.created_at ?? "",
+        themeId: row.theme_id ?? null,
       });
     }
     if (rows.length < PAGE) break;
   }
   return all;
+}
+
+async function loadThemes(
+  supabase: SupabaseClient,
+  shortlistId: string,
+): Promise<{ id: string; name: string; position: number }[]> {
+  const { data, error } = await supabase
+    .from("shortlist_themes")
+    .select("id, name, position")
+    .eq("shortlist_id", shortlistId)
+    .order("position", { ascending: true });
+  if (error || !data) return [];
+  return (data as { id: string; name: string | null; position: number | null }[]).map((row) => ({
+    id: row.id,
+    name: (row.name ?? "").trim(),
+    position: row.position ?? 0,
+  }));
+}
+
+function readSections(value: unknown): { title: string | null; ids: string[] }[] | null {
+  if (!Array.isArray(value)) return null;
+  const sections: { title: string | null; ids: string[] }[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") continue;
+    const record = raw as { title?: unknown; ids?: unknown };
+    const ids = Array.isArray(record.ids) ? record.ids.filter((id): id is string => typeof id === "string") : [];
+    sections.push({
+      title: typeof record.title === "string" ? record.title : null,
+      ids,
+    });
+  }
+  return sections;
 }
 
 async function loadSources(supabase: SupabaseClient, ids: string[]): Promise<Map<string, ArtworkSource>> {
@@ -318,12 +384,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     ((ownerRow.display_name && !/[가-힣]/.test(ownerRow.display_name) ? ownerRow.display_name : "") ?? "");
 
   let items: RawSelectionItem[];
+  let themes: { id: string; name: string; position: number }[] = [];
   try {
     items = await loadItems(auth.supabase, id);
+    themes = await loadThemes(auth.supabase, id);
   } catch {
     return NextResponse.json({ ok: false, error: "items" }, { status: 500 });
   }
-  const selection = orderedSelection(items);
+  const selection = orderedSelection(items, themes);
   if (selection.artworkIds.length > MAX_WORKS) {
     return NextResponse.json({ ok: false, error: "too_many" }, { status: 400 });
   }
@@ -355,6 +423,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       exhibitionCount: selection.exhibitionCount,
       selectionTitle,
       issuer: { ko: issuerKo, en: issuerEn, website: httpUrl(ownerRow.website) },
+      themes: themes.map((theme) => ({ id: theme.id, name: theme.name, position: theme.position })),
       works: works.map((work) => {
         const source = sources.get(work.id);
         const canSetIssuePrice =
@@ -388,6 +457,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           shareable: work.shareable,
           publicAmount: work.publicAmount,
           canSetIssuePrice,
+          themeId: items.find((item) => item.artworkId === work.id)?.themeId ?? null,
         };
       }),
     });
@@ -401,10 +471,18 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (resolved.foreign.length > 0) {
     return NextResponse.json({ ok: false, error: "foreign" }, { status: 400 });
   }
-  if (resolved.ids.length === 0) {
+  const allowed = new Set(selection.artworkIds);
+  const requestedSections = readSections(body.sections);
+  const sections: PdfSection[] | null = requestedSections
+    ? normalizePdfSections(requestedSections, allowed)
+    : null;
+  const sectionIds = sections?.flatMap((section) => section.ids) ?? [];
+  const chosenIds = sectionIds.length > 0 ? sectionIds : resolved.ids;
+  if (chosenIds.length === 0) {
     return NextResponse.json({ ok: false, error: "empty" }, { status: 400 });
   }
-  const chosen = resolved.ids.map((artworkId) => works.find((work) => work.id === artworkId)!);
+  const breaks = sections ? sectionBreaks(sections) : new Map<string, string | null>();
+  const chosen = chosenIds.map((artworkId) => works.find((work) => work.id === artworkId)!);
   const missing = chosen.filter((work) => !work.available || !work.imagePath);
   if (missing.length > 0) {
     return NextResponse.json({
@@ -490,15 +568,18 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
             issueUsd: issuedUsd(shareableOf(work), issueRaw[work.id], allow.get(work.id) === true),
             allowIssuePrice: allow.get(work.id) === true,
           });
-          return pageInput(
-            work,
-            patches[work.id],
-            printed.text,
-            printed.fx?.line1 ?? null,
-            printed.fx?.line2 ?? null,
-            printPlacementEnlarge(enlarge.has(work.id), plate.width, plate.height, paper),
-            plate.bytes,
-          );
+          return {
+            ...pageInput(
+              work,
+              patches[work.id],
+              printed.text,
+              printed.fx?.line1 ?? null,
+              printed.fx?.line2 ?? null,
+              printPlacementEnlarge(enlarge.has(work.id), plate.width, plate.height, paper),
+              plate.bytes,
+            ),
+            sectionBreak: breaks.get(work.id) ?? null,
+          };
         });
         const font = await assets();
         const rendered = await renderSelectionPdf({

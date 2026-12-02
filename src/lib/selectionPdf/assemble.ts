@@ -9,6 +9,7 @@ import {
   yearLabel,
   yearNumber,
 } from "./caption";
+import { orderSelectionItems } from "@/lib/shortlists/arrange";
 import { shareablePrice, type ViewerPrice } from "./money";
 
 export type RawSelectionItem = {
@@ -16,17 +17,17 @@ export type RawSelectionItem = {
   exhibitionId: string | null;
   position: number;
   createdAt: string;
+  themeId?: string | null;
 };
 
-export function orderedSelection(items: readonly RawSelectionItem[]): {
+export function orderedSelection(
+  items: readonly RawSelectionItem[],
+  themes: readonly { id: string; position: number }[] = [],
+): {
   artworkIds: string[];
   exhibitionCount: number;
 } {
-  const sorted = [...items].sort((a, b) => {
-    if (a.position !== b.position) return a.position - b.position;
-    if (a.createdAt === b.createdAt) return 0;
-    return a.createdAt < b.createdAt ? -1 : 1;
-  });
+  const sorted = orderSelectionItems(items, themes);
   let exhibitionCount = 0;
   const artworkIds: string[] = [];
   const seen = new Set<string>();
