@@ -460,6 +460,29 @@ export function selectionAfterMove(
   return [...selected];
 }
 
+function presentId(id: string | null | undefined): string | null {
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Selection arrange list. The row, thumbnail, and title do not navigate.
+ * The view control opens the existing detail: `/artwork/:id`, or `/e/:id`
+ * when the row is an exhibition. An artwork wins when both are set.
+ */
+export function arrangeViewHref(
+  source: "row" | "view",
+  target: { artworkId?: string | null; exhibitionId?: string | null },
+): string | null {
+  if (source !== "view") return null;
+  const artworkId = presentId(target.artworkId);
+  if (artworkId) return `/artwork/${artworkId}`;
+  const exhibitionId = presentId(target.exhibitionId);
+  if (exhibitionId) return `/e/${exhibitionId}`;
+  return null;
+}
+
 /** Trimmed theme title, capped at the column limit. Blank is empty. */
 export function canonicalThemeName(name: string): string {
   return name.trim().slice(0, 80);

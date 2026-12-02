@@ -22,6 +22,15 @@ const root = process.cwd();
   assert.equal(messages.en["boards.theme.count"], "{n} works");
   assert.equal(messages.en["boards.theme.duplicate"], "A theme with this name already exists.");
   assert.equal(messages.en["boards.theme.unthemedDeleteBlocked"], "Move these works to another theme, or rename this section.");
+  assert.equal(messages.ko["boards.arrange.view"], "보기");
+  assert.equal(messages.en["boards.arrange.view"], "View");
+
+  assert.equal(arrange.arrangeViewHref("row", { artworkId: "art-1" }), null);
+  assert.equal(arrange.arrangeViewHref("row", { artworkId: "art-1", exhibitionId: "ex-1" }), null);
+  assert.equal(arrange.arrangeViewHref("view", { artworkId: "art-1" }), "/artwork/art-1");
+  assert.equal(arrange.arrangeViewHref("view", { artworkId: " art-1 ", exhibitionId: "ex-1" }), "/artwork/art-1");
+  assert.equal(arrange.arrangeViewHref("view", { exhibitionId: "ex-1" }), "/e/ex-1");
+  assert.equal(arrange.arrangeViewHref("view", { artworkId: " ", exhibitionId: "" }), null);
 
   const flat = arrange.groupsFrom(
     [

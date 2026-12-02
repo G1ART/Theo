@@ -4,8 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useActingAs } from "@/context/ActingAsContext";
 import { useParams, usePathname } from "next/navigation";
-import { setExhibitionBack } from "@/lib/exhibitionBack";
-import { setArtworkBack } from "@/lib/artworkBack";
+import { stampBackFromHref } from "@/lib/artworkBack";
 import { listReturnLinkProps } from "@/lib/list/scrollRestore";
 import { AuthGate } from "@/components/AuthGate";
 import { BoardPitchPackPanel } from "@/components/board/BoardPitchPackPanel";
@@ -50,6 +49,7 @@ import { SelectionAddWorks } from "@/components/board/SelectionAddWorks";
 import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
 import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
 import {
+  arrangeViewHref,
   dismissUnthemed,
   orderBandsLike,
   orderSelectionItems,
@@ -663,22 +663,32 @@ function ShortlistDetailContent() {
             onDismissUnthemed={canArrange ? () => { void dismissUnthemedHeader(); } : undefined}
             renderTitle={(row) => {
               const item = items.find((entry) => entry.id === row.id);
-              if (!item) return row.title;
-              if (item.artwork_id && item.artwork) {
-                return (
-                  <Link href={`/artwork/${item.artwork_id}`} onClick={() => setArtworkBack()} className="block truncate text-sm text-zinc-900">
-                    {row.title}
-                  </Link>
-                );
-              }
-              if (item.exhibition_id && item.exhibition) {
-                return (
-                  <Link href={`/e/${item.exhibition_id}`} onClick={() => setExhibitionBack()} className="block truncate text-sm text-zinc-900">
-                    {row.title}
-                  </Link>
-                );
-              }
-              return <p className="truncate text-sm text-zinc-500">{row.title}</p>;
+              const href = item
+                ? arrangeViewHref("view", {
+                    artworkId: item.artwork_id && item.artwork ? item.artwork_id : null,
+                    exhibitionId: item.exhibition_id && item.exhibition ? item.exhibition_id : null,
+                  })
+                : null;
+              const muted = Boolean(item && !item.artwork && !item.exhibition);
+              return (
+                <div className="flex min-w-0 items-center gap-2">
+                  <p className={`min-w-0 truncate text-sm ${muted ? "text-zinc-500" : "text-zinc-900"}`}>{row.title}</p>
+                  {href ? (
+                    <Link
+                      href={href}
+                      draggable={false}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        stampBackFromHref(href);
+                      }}
+                      className="shrink-0 text-xs text-zinc-400 hover:text-zinc-700"
+                    >
+                      {t("boards.arrange.view")}
+                    </Link>
+                  ) : null}
+                </div>
+              );
             }}
             renderBody={(row) => {
               const item = items.find((entry) => entry.id === row.id);
@@ -686,7 +696,15 @@ function ShortlistDetailContent() {
               return <p className="text-xs text-zinc-500">{item.note}</p>;
             }}
             renderTrailing={(row) => (
-              <button type="button" onClick={() => setPendingRemoveItemId(row.id)} className="self-start text-xs text-zinc-400 hover:text-red-600">
+              <button
+                type="button"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPendingRemoveItemId(row.id);
+                }}
+                className="self-start text-xs text-zinc-400 hover:text-red-600"
+              >
                 ×
               </button>
             )}

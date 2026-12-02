@@ -602,7 +602,9 @@ export function SelectionArrangeList({
             className="flex h-8 w-8 shrink-0 items-center justify-center text-[22px] leading-none text-zinc-400"
             aria-expanded={open}
             aria-label={open ? collapseLabel : expandLabel}
-            onClick={() => {
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
               setCollapsed((prev) => {
                 const next = new Set(prev);
                 if (next.has(key)) next.delete(key);
@@ -635,7 +637,9 @@ export function SelectionArrangeList({
             <button
               type="button"
               className={`truncate text-sm ${receiving ? "text-zinc-900" : "text-zinc-700"}`}
-              onClick={() => {
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
                 cancelEdit.current = false;
                 setNotice(null);
                 setEditingId(theme ? theme.id : "none");
@@ -652,7 +656,9 @@ export function SelectionArrangeList({
             <button
               type="button"
               className="text-xs text-zinc-400 hover:text-zinc-700"
-              onClick={() => {
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
                 if (theme) onDeleteTheme?.(theme.id);
                 else dismissUnthemedHeader();
               }}
@@ -700,10 +706,28 @@ export function SelectionArrangeList({
           {renderTrailing?.(row)}
           {canEdit ? (
             <div className="flex shrink-0 flex-col justify-center">
-              <button type="button" className="px-1 text-[11px] leading-4 text-zinc-400 hover:text-zinc-700" aria-label={upLabel} onClick={() => step(id, -1)}>
+              <button
+                type="button"
+                className="px-1 text-[11px] leading-4 text-zinc-400 hover:text-zinc-700"
+                aria-label={upLabel}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  step(id, -1);
+                }}
+              >
                 ↑
               </button>
-              <button type="button" className="px-1 text-[11px] leading-4 text-zinc-400 hover:text-zinc-700" aria-label={downLabel} onClick={() => step(id, 1)}>
+              <button
+                type="button"
+                className="px-1 text-[11px] leading-4 text-zinc-400 hover:text-zinc-700"
+                aria-label={downLabel}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  step(id, 1);
+                }}
+              >
                 ↓
               </button>
             </div>
