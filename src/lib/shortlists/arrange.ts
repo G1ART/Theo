@@ -1,10 +1,17 @@
 import { sortWorks, type SortKey } from "@/lib/selectionPdf/order";
 
-/** One band of a selection. `themeId` null is the unthemed band, always first. */
+/** One band of a selection. `themeId` null is the unthemed band. */
 export type Group = {
   themeId: string | null;
   ids: string[];
 };
+
+/**
+ * Works with no theme sort at this rank. A theme position smaller than
+ * this is the band above them, so a new theme can sit at the top of the
+ * screen without pushing the unthemed works out of place.
+ */
+export const UNTHEMED_RANK = -1;
 
 export type PdfSection = {
   /** Printed on its own divider page. Null is the unthemed band — no title. */
@@ -20,8 +27,9 @@ type Positioned = {
 
 /**
  * Selection order. With no themes this is the existing position order.
- * With themes, unthemed rows stay first and each theme follows its own
- * position. Nothing is renumbered here.
+ * Unthemed rows use `UNTHEMED_RANK`. Themes with a smaller position come
+ * first; themes at 0 and above follow the unthemed rows. Nothing is
+ * renumbered here.
  */
 export function orderSelectionItems<T extends Positioned>(
   items: readonly T[],
@@ -31,8 +39,8 @@ export function orderSelectionItems<T extends Positioned>(
   const themed = themes.length > 0;
   return [...items].sort((a, b) => {
     if (themed) {
-      const aRank = a.themeId != null && themePos.has(a.themeId) ? themePos.get(a.themeId)! : -1;
-      const bRank = b.themeId != null && themePos.has(b.themeId) ? themePos.get(b.themeId)! : -1;
+      const aRank = a.themeId != null && themePos.has(a.themeId) ? themePos.get(a.themeId)! : UNTHEMED_RANK;
+      const bRank = b.themeId != null && themePos.has(b.themeId) ? themePos.get(b.themeId)! : UNTHEMED_RANK;
       if (aRank !== bRank) return aRank - bRank;
     }
     if (a.position !== b.position) return a.position - b.position;
@@ -107,6 +115,147 @@ export function moveBlockToGroup(
   return next;
 }
 
+/** Position for a theme that should appear above every current band. */
+export function positionForNewTheme(positions: readonly number[]): number {
+  let least = UNTHEMED_RANK;
+  for (const position of positions) {
+    if (position < least) least = position;
+  }
+  return least - 1;
+}
+
+/**
+ * Split themes that render above the unthemed band from the ones that
+ * stay after it. With nothing above that band, `below` keeps the given order.
+ */
+export function themesAroundUnthemed<T extends { position?: number }>(
+  themes: readonly T[],
+): { above: T[]; below: T[] } {
+  const lifted = themes.some((theme) => typeof theme.position === "number" && theme.position < UNTHEMED_RANK);
+  if (!lifted) return { above: [], below: [...themes] };
+  const ranked = themes.map((theme, index) => ({
+    theme,
+    index,
+    position: typeof theme.position === "number" ? theme.position : Number.POSITIVE_INFINITY,
+  }));
+  ranked.sort((a, b) => a.position - b.position || a.index - b.index);
+  const above: T[] = [];
+  const below: T[] = [];
+  for (const row of ranked) {
+    if (row.position < UNTHEMED_RANK) above.push(row.theme);
+    else below.push(row.theme);
+  }
+  return { above, below };
+}
+
+/**
+ * Screen order. New themes (position below the unthemed rank) come first,
+ * then works with no theme, then the themes that were already there.
+ * Callers that do not pass those positions keep unthemed-first.
+ */
+export function visualGroups(
+  rows: readonly { id: string; themeId: string | null }[],
+  themes: readonly { id: string; position?: number }[],
+): Group[] {
+  const { above, below } = themesAroundUnthemed(themes);
+  if (above.length === 0) return groupsFrom(rows, themes.map((theme) => theme.id));
+  const themeIds = [...above, ...below].map((theme) => theme.id);
+  const grouped = groupsFrom(rows, themeIds);
+  const byTheme = new Map(grouped.map((group) => [group.themeId, group]));
+  const unthemed = byTheme.get(null) ?? { themeId: null, ids: [] as string[] };
+  return [
+    ...above.map((theme) => byTheme.get(theme.id) ?? { themeId: theme.id, ids: [] }),
+    unthemed,
+    ...below.map((theme) => byTheme.get(theme.id) ?? { themeId: theme.id, ids: [] }),
+  ];
+}
+
+/** Drop works into a theme, after the works already in that band. */
+export function dropIntoTheme(
+  groups: readonly Group[],
+  selectedIds: readonly string[],
+  themeId: string | null,
+): Group[] {
+  const band = groups.find((group) => group.themeId === themeId);
+  return moveBlockToGroup(groups, selectedIds, themeId, band?.ids.length ?? 0);
+}
+
+/** Move one theme band. The unthemed band stays where it is and is not a theme. */
+export function moveThemeGroup(
+  groups: readonly Group[],
+  themeId: string,
+  overThemeId: string,
+  edge: "before" | "after",
+): Group[] {
+  const copy = (list: readonly Group[]) => list.map((group) => ({ themeId: group.themeId, ids: [...group.ids] }));
+  if (!themeId || themeId === overThemeId) return copy(groups);
+  const from = groups.findIndex((group) => group.themeId === themeId);
+  if (from < 0) return copy(groups);
+  const moving = { themeId: groups[from].themeId, ids: [...groups[from].ids] };
+  const rest = groups.filter((group) => group.themeId !== themeId);
+  let at = rest.findIndex((group) => group.themeId === overThemeId);
+  if (at < 0) return copy(groups);
+  if (edge === "after") at += 1;
+  const next = [...rest.slice(0, at), moving, ...rest.slice(at)];
+  return next.map((group) => ({ themeId: group.themeId, ids: [...group.ids] }));
+}
+
+/**
+ * Positions implied by visual band order. Themes before the unthemed band
+ * stay above it. Themes after it are 0, 1, 2… Theme ids missing from the
+ * groups are appended after that band.
+ */
+export function themePositionsFromGroups(
+  groups: readonly Group[],
+  extraThemeIds: readonly string[] = [],
+): { id: string; position: number }[] {
+  const cut = groups.findIndex((group) => group.themeId == null);
+  const take = (list: readonly Group[]) => {
+    const ids: string[] = [];
+    for (const group of list) {
+      if (!group.themeId || ids.includes(group.themeId)) continue;
+      ids.push(group.themeId);
+    }
+    return ids;
+  };
+  const above = take(cut < 0 ? [] : groups.slice(0, cut));
+  const below = take(cut < 0 ? groups : groups.slice(cut + 1));
+  for (const id of extraThemeIds) {
+    if (!id || above.includes(id) || below.includes(id)) continue;
+    below.push(id);
+  }
+  return [
+    ...above.map((id, index) => ({ id, position: UNTHEMED_RANK - above.length + index })),
+    ...below.map((id, index) => ({ id, position: index })),
+  ];
+}
+
+/** Reorder bands to match a template. Bands the template skips stay at the end, ids unchanged. */
+export function orderBandsLike(
+  groups: readonly Group[],
+  template: readonly { themeId: string | null }[],
+): Group[] {
+  const byTheme = new Map<string | null, Group>();
+  for (const group of groups) {
+    if (!byTheme.has(group.themeId)) byTheme.set(group.themeId, { themeId: group.themeId, ids: [...group.ids] });
+  }
+  const next: Group[] = [];
+  const used = new Set<string | null>();
+  for (const band of template) {
+    if (used.has(band.themeId)) continue;
+    const group = byTheme.get(band.themeId);
+    if (!group) continue;
+    used.add(band.themeId);
+    next.push(group);
+  }
+  for (const group of groups) {
+    if (used.has(group.themeId)) continue;
+    used.add(group.themeId);
+    next.push({ themeId: group.themeId, ids: [...group.ids] });
+  }
+  return next;
+}
+
 /** Move one theme in the theme list. The unthemed band is not a theme. */
 export function moveTheme(themeIds: readonly string[], themeId: string, visualGap: number): string[] {
   const from = themeIds.indexOf(themeId);
@@ -174,13 +323,14 @@ export function sortWithinThemes<T extends ThemedWork>(
 }
 
 /**
- * PDF bands. Unthemed works stay first and contribute no title.
- * Empty themes are omitted. Order inside a band follows `order`.
+ * PDF bands. A theme above the unthemed rank prints before those works.
+ * Otherwise unthemed works stay first. Empty themes are omitted.
+ * Unthemed works contribute no title. Order inside a band follows `order`.
  */
 export function pdfSections(
   order: readonly string[],
   themeOf: ReadonlyMap<string, string | null>,
-  themes: readonly { id: string; name: string }[],
+  themes: readonly { id: string; name: string; position?: number }[],
 ): PdfSection[] {
   const known = new Set(themes.map((theme) => theme.id));
   const anyThemed = order.some((id) => {
@@ -199,13 +349,21 @@ export function pdfSections(
   }
   const sections: PdfSection[] = [];
   const unthemed = buckets.get(null) ?? [];
-  if (unthemed.length > 0) sections.push({ title: null, ids: unthemed });
-  for (const theme of themes) {
+  const emitTheme = (theme: { id: string; name: string }) => {
     const ids = buckets.get(theme.id) ?? [];
-    if (ids.length === 0) continue;
+    if (ids.length === 0) return;
     const title = theme.name.trim().slice(0, 80);
     sections.push({ title: title || null, ids });
+  };
+  const placed = themesAroundUnthemed(themes);
+  if (placed.above.length === 0) {
+    if (unthemed.length > 0) sections.push({ title: null, ids: unthemed });
+    for (const theme of themes) emitTheme(theme);
+    return sections;
   }
+  for (const theme of placed.above) emitTheme(theme);
+  if (unthemed.length > 0) sections.push({ title: null, ids: unthemed });
+  for (const theme of placed.below) emitTheme(theme);
   return sections;
 }
 

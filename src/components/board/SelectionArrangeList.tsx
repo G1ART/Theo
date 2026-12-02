@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
-  groupsFrom,
+  dropIntoTheme,
   moveBlockToGroup,
-  moveTheme,
+  moveThemeGroup,
   sameIds,
   stepItem,
+  visualGroups,
   type Group,
 } from "@/lib/shortlists/arrange";
 
@@ -20,6 +21,8 @@ export type ArrangeRow = {
 export type ArrangeTheme = {
   id: string;
   name: string;
+  /** Smaller than the unthemed rank when this theme sits above that band. */
+  position?: number;
 };
 
 type DropTarget = { id: string; edge: "before" | "after" };
@@ -27,6 +30,8 @@ type DropTarget = { id: string; edge: "before" | "after" };
 const HOLD_MS = 220;
 const HOLD_SLOP = 10;
 const DRAG_SLOP = 6;
+const STACK_LIMIT = 3;
+const STACK_STEP = 28;
 
 function interactiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("button, a, input, textarea, select, label"));
@@ -37,6 +42,59 @@ function groupsEqual(a: readonly Group[], b: readonly Group[]): boolean {
   return a.every(
     (group, index) => group.themeId === b[index]?.themeId && sameIds(group.ids, b[index]?.ids ?? []),
   );
+}
+
+function themeIdsOf(groups: readonly Group[]): string[] {
+  return groups.flatMap((group) => (group.themeId ? [group.themeId] : []));
+}
+
+function bandKey(groups: readonly Group[], overId: string): string | null {
+  if (overId === "group:none") return "none";
+  if (overId.startsWith("theme:")) return overId.slice("theme:".length);
+  for (const group of groups) {
+    if (group.ids.includes(overId)) return group.themeId ?? "none";
+  }
+  return null;
+}
+
+function sourceKey(groups: readonly Group[], ids: readonly string[]): string | undefined {
+  const wanted = new Set(ids);
+  let key: string | undefined;
+  let seen = false;
+  for (const group of groups) {
+    for (const id of group.ids) {
+      if (!wanted.has(id)) continue;
+      const next = group.themeId ?? "none";
+      if (!seen) {
+        key = next;
+        seen = true;
+      } else if (key !== next) return undefined;
+    }
+  }
+  return seen ? key : undefined;
+}
+
+function folderHit(overId: string): boolean {
+  return overId === "group:none" || overId.startsWith("theme:");
+}
+
+/** Screen thumbs already on the rows. A few overlapping cards, not the original file. */
+function clusterOf(
+  groups: readonly Group[],
+  rowById: ReadonlyMap<string, ArrangeRow>,
+  activeId: string,
+  selected: ReadonlySet<string>,
+): { urls: (string | null)[]; total: number } | null {
+  const block = selected.has(activeId) && selected.size > 1
+    ? groups.flatMap((group) => group.ids).filter((id) => selected.has(id))
+    : [activeId];
+  if (block.length < 2) return null;
+  const shown = block.slice(0, STACK_LIMIT);
+  if (!shown.includes(activeId)) shown[shown.length - 1] = activeId;
+  return {
+    urls: shown.map((id) => rowById.get(id)?.imageUrl ?? null),
+    total: block.length,
+  };
 }
 
 function dropTarget(groups: readonly Group[], overId: string, edge: "before" | "after"): { themeId: string | null; gap: number } | null {
@@ -125,7 +183,8 @@ export function SelectionArrangeList({
   const pointerRef = useRef({ x: 0, y: 0 });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [previewCount, setPreviewCount] = useState(1);
+  const [stack, setStack] = useState<{ urls: (string | null)[]; total: number } | null>(null);
+  const [receiveId, setReceiveId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -134,9 +193,10 @@ export function SelectionArrangeList({
   themesRef.current = themes;
   selectedRef.current = selected;
 
-  const themeIds = themes.map((theme) => theme.id);
-  const groups = groupsFrom(rows, themeIds);
+  const groups = visualGroups(rows, themes);
+  const themeIds = themeIdsOf(groups);
   const rowById = new Map(rows.map((row) => [row.id, row]));
+  const themeById = new Map(themes.map((theme) => [theme.id, theme]));
 
   useEffect(() => {
     if (!onRenameTheme) {
@@ -147,8 +207,10 @@ export function SelectionArrangeList({
       seenThemes.current = new Set(themes.map((theme) => theme.id));
       return;
     }
-    const added = themes.find((theme) => !seenThemes.current?.has(theme.id));
+    const unseen = themes.filter((theme) => !seenThemes.current?.has(theme.id));
     seenThemes.current = new Set(themes.map((theme) => theme.id));
+    unseen.sort((a, b) => (a.position ?? Number.POSITIVE_INFINITY) - (b.position ?? Number.POSITIVE_INFINITY) || a.id.localeCompare(b.id));
+    const added = unseen[0];
     if (!added) return;
     setEditingId(added.id);
     setDraft(added.name);
@@ -227,35 +289,73 @@ export function SelectionArrangeList({
         return;
       }
       window.scrollBy(0, speed);
-      const hit = hitTest(pointerRef.current.x, pointerRef.current.y);
-      if (hit) placeLine(hit.id, hit.edge);
+      follow(pointerRef.current.x, pointerRef.current.y);
       scrollRef.current = requestAnimationFrame(tick);
     };
     scrollRef.current = requestAnimationFrame(tick);
   };
 
   const commit = (active: string, overId: string, edge: "before" | "after") => {
-    const currentThemes = themesRef.current.map((theme) => theme.id);
-    const currentGroups = groupsFrom(rowsRef.current, currentThemes);
+    const currentGroups = visualGroups(rowsRef.current, themesRef.current);
     if (active.startsWith("theme:")) {
       if (!overId.startsWith("theme:")) return;
       const themeId = active.slice("theme:".length);
       const overTheme = overId.slice("theme:".length);
-      let gap = currentThemes.indexOf(overTheme);
-      if (gap < 0) return;
-      if (edge === "after") gap += 1;
-      const nextThemes = moveTheme(currentThemes, themeId, gap);
-      if (sameIds(nextThemes, currentThemes)) return;
-      onArrange(currentGroups, nextThemes);
+      const next = moveThemeGroup(currentGroups, themeId, overTheme, edge);
+      if (groupsEqual(currentGroups, next)) return;
+      onArrange(next, themeIdsOf(next));
       return;
     }
     const picked = selectedRef.current;
     const block = picked.has(active) && picked.size > 1 ? [...picked] : [active];
-    const target = dropTarget(currentGroups, overId, edge);
-    if (!target) return;
-    const next = moveBlockToGroup(currentGroups, block, target.themeId, target.gap);
-    if (groupsEqual(currentGroups, next)) return;
-    onArrange(next, currentThemes);
+    const next = folderHit(overId)
+      ? dropIntoTheme(currentGroups, block, overId === "group:none" ? null : overId.slice("theme:".length))
+      : (() => {
+          const target = dropTarget(currentGroups, overId, edge);
+          return target ? moveBlockToGroup(currentGroups, block, target.themeId, target.gap) : null;
+        })();
+    if (!next || groupsEqual(currentGroups, next)) return;
+    onArrange(next, themeIdsOf(next));
+  };
+
+  const markReceive = (key: string | null) => {
+    setReceiveId((prev) => (prev === key ? prev : key));
+    if (!key) return;
+    setCollapsed((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
+
+  const follow = (x: number, y: number) => {
+    const drag = dragRef.current;
+    if (!drag?.active) return;
+    const hit = hitTest(x, y);
+    const draggingTheme = drag.id.startsWith("theme:");
+    if (!hit || (draggingTheme && !hit.id.startsWith("theme:"))) {
+      hideLine();
+      markReceive(null);
+      return;
+    }
+    if (draggingTheme) {
+      markReceive(null);
+      placeLine(hit.id, hit.edge);
+      return;
+    }
+    const currentGroups = visualGroups(rowsRef.current, themesRef.current);
+    const key = bandKey(currentGroups, hit.id);
+    if (folderHit(hit.id)) {
+      hideLine();
+      markReceive(key);
+      return;
+    }
+    placeLine(hit.id, hit.edge);
+    const picked = selectedRef.current;
+    const block = picked.has(drag.id) && picked.size > 1 ? [...picked] : [drag.id];
+    const home = sourceKey(currentGroups, block);
+    markReceive(home !== undefined && key === home ? null : key);
   };
 
   const stopTracking = () => {
@@ -270,6 +370,8 @@ export function SelectionArrangeList({
     const preview = previewRef.current;
     if (preview) preview.style.opacity = "0";
     setActiveId(null);
+    setStack(null);
+    setReceiveId(null);
   };
 
   const onPointerMove = (event: PointerEvent) => {
@@ -288,12 +390,9 @@ export function SelectionArrangeList({
       if (dist < DRAG_SLOP) return;
       drag.active = true;
       skipClick.current = true;
-      const count = drag.id.startsWith("theme:")
-        ? 1
-        : selectedRef.current.has(drag.id) && selectedRef.current.size > 1
-          ? selectedRef.current.size
-          : 1;
-      setPreviewCount(count);
+      const currentGroups = visualGroups(rowsRef.current, themesRef.current);
+      const currentRows = new Map(rowsRef.current.map((row) => [row.id, row]));
+      setStack(drag.id.startsWith("theme:") ? null : clusterOf(currentGroups, currentRows, drag.id, selectedRef.current));
       setActiveId(drag.id);
       try {
         listRef.current?.setPointerCapture?.(event.pointerId);
@@ -303,9 +402,7 @@ export function SelectionArrangeList({
     }
     if (event.cancelable) event.preventDefault();
     placePreview(event.clientX, event.clientY);
-    const hit = hitTest(event.clientX, event.clientY);
-    if (!hit || (drag.id.startsWith("theme:") && !hit.id.startsWith("theme:"))) hideLine();
-    else placeLine(hit.id, hit.edge);
+    follow(event.clientX, event.clientY);
     edgeScroll();
   };
 
@@ -351,7 +448,7 @@ export function SelectionArrangeList({
   upListener.current = onPointerUp;
 
   const toggle = (id: string, shift: boolean) => {
-    const flat = groupsFrom(rowsRef.current, themesRef.current.map((theme) => theme.id)).flatMap((group) => group.ids);
+    const flat = visualGroups(rowsRef.current, themesRef.current).flatMap((group) => group.ids);
     if (shift && anchor.current) {
       const start = flat.indexOf(anchor.current);
       const end = flat.indexOf(id);
@@ -396,7 +493,7 @@ export function SelectionArrangeList({
     ? themes.find((theme) => theme.id === activeId.slice("theme:".length))
     : null;
 
-  const header = (key: string, label: ReactNode, count: number, theme: ArrangeTheme | null) => {
+  const header = (key: string, label: ReactNode, count: number, theme: ArrangeTheme | null, receiving: boolean) => {
     const open = !collapsed.has(key);
     const draggable = Boolean(theme) && canEdit;
     return (
@@ -437,12 +534,13 @@ export function SelectionArrangeList({
                 setEditingId(null);
               }
             }}
+            onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
             className="w-40 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-xs text-zinc-800 outline-none"
           />
         ) : theme && onRenameTheme ? (
           <button
             type="button"
-            className="truncate text-xs text-zinc-700"
+            className={`truncate text-xs ${receiving ? "text-zinc-900" : "text-zinc-700"}`}
             onClick={() => {
               setEditingId(theme.id);
               setDraft(theme.name);
@@ -451,7 +549,7 @@ export function SelectionArrangeList({
             {theme.name}
           </button>
         ) : (
-          <span className="truncate text-xs text-zinc-500">{label}</span>
+          <span className={`truncate text-xs ${receiving ? "text-zinc-800" : "text-zinc-500"}`}>{label}</span>
         )}
         <span className="text-xs text-zinc-400">{countLabel(count)}</span>
         {theme && onDeleteTheme && count === 0 ? (
@@ -519,29 +617,35 @@ export function SelectionArrangeList({
       <div ref={listRef} className="relative" style={{ touchAction: "pan-y" }}>
         <div ref={lineRef} className="pointer-events-none absolute left-0 right-0 top-0 z-10 h-px bg-zinc-900 opacity-0" />
         {showBands ? (
-          <>
-            {header("none", noneLabel, groups[0]?.ids.length ?? 0, null)}
-            {collapsed.has("none") ? null : <div className="divide-y divide-zinc-100">{renderRows(groups[0]?.ids ?? [])}</div>}
-            {themes.map((theme) => {
-              const band = groups.find((group) => group.themeId === theme.id);
-              const ids = band?.ids ?? [];
-              return (
-                <div key={theme.id}>
-                  {header(theme.id, theme.name, ids.length, theme)}
-                  {collapsed.has(theme.id) ? null : <div className="divide-y divide-zinc-100">{renderRows(ids)}</div>}
-                </div>
-              );
-            })}
-          </>
+          groups.map((band) => {
+            const key = band.themeId ?? "none";
+            const theme = band.themeId ? themeById.get(band.themeId) ?? null : null;
+            const open = !collapsed.has(key);
+            const receiving = receiveId === key;
+            const folderId = band.themeId ? `theme:${band.themeId}` : "group:none";
+            return (
+              <div key={key} className={receiving ? "bg-zinc-50" : undefined}>
+                {header(key, theme ? theme.name : noneLabel, band.ids.length, theme, receiving)}
+                {open ? <div className="divide-y divide-zinc-100">{renderRows(band.ids)}</div> : null}
+                {receiving && band.ids.length === 0 ? <div data-arrange-id={folderId} className="h-6" /> : null}
+              </div>
+            );
+          })
         ) : (
           <div className="divide-y divide-zinc-100 border-y border-zinc-100">{renderRows(groups[0]?.ids ?? [])}</div>
         )}
       </div>
       <div
         ref={previewRef}
-        className="pointer-events-none fixed left-0 top-0 z-50 flex max-w-xs items-center gap-2 rounded bg-white px-2 py-1 opacity-0 shadow-sm ring-1 ring-zinc-200"
+        className={
+          stack
+            ? "pointer-events-none fixed left-0 top-0 z-50 opacity-0"
+            : "pointer-events-none fixed left-0 top-0 z-50 flex max-w-xs items-center gap-2 rounded bg-white px-2 py-1 opacity-0 shadow-sm ring-1 ring-zinc-200"
+        }
       >
-        {activeTheme ? (
+        {stack ? (
+          <DragCluster urls={stack.urls} total={stack.total} countLabel={countLabel} />
+        ) : activeTheme ? (
           <span className="truncate text-xs text-zinc-700">{activeTheme.name}</span>
         ) : activeRow ? (
           <>
@@ -549,7 +653,6 @@ export function SelectionArrangeList({
               {activeRow.imageUrl ? <img src={activeRow.imageUrl} alt="" draggable={false} className="h-full w-full object-cover" /> : null}
             </span>
             <span className="truncate text-sm text-zinc-900">{activeRow.title}</span>
-            {previewCount > 1 ? <span className="shrink-0 text-xs text-zinc-500">{countLabel(previewCount)}</span> : null}
           </>
         ) : null}
       </div>
@@ -559,4 +662,34 @@ export function SelectionArrangeList({
 
 function labelText(value: ReactNode): string {
   return typeof value === "string" ? value : "";
+}
+
+function DragCluster({
+  urls,
+  total,
+  countLabel,
+}: {
+  urls: (string | null)[];
+  total: number;
+  countLabel: (count: number) => string;
+}) {
+  const width = 40 + Math.max(0, urls.length - 1) * STACK_STEP;
+  return (
+    <span className="relative block h-10" style={{ width }}>
+      {urls.map((url, index) => (
+        <span
+          key={index}
+          className="absolute top-0 h-10 w-10 overflow-hidden rounded bg-zinc-100 ring-1 ring-white"
+          style={{ left: index * STACK_STEP, zIndex: index + 1 }}
+        >
+          {url ? <img src={url} alt="" draggable={false} className="h-full w-full object-cover" /> : null}
+        </span>
+      ))}
+      {total > urls.length ? (
+        <span className="absolute right-0 top-0.5 z-10 rounded bg-white/90 px-1 text-[11px] leading-4 text-zinc-500">
+          {countLabel(total)}
+        </span>
+      ) : null}
+    </span>
+  );
 }

@@ -226,7 +226,10 @@ export function SelectionPdfPanel({
   const selectedIds = order.filter((id) => checked.has(id));
   const themeList = themeOrder.flatMap((id) => {
     const name = themeNames.get(id);
-    return name == null ? [] : [{ id, name }];
+    if (name == null) return [];
+    const position = themes.find((theme) => theme.id === id)?.position
+      ?? plan?.themes?.find((theme) => theme.id === id)?.position;
+    return typeof position === "number" ? [{ id, name, position }] : [{ id, name }];
   });
   const themeMap = useMemo(() => new Map(Object.entries(themeOf)), [themeOf]);
   const sections = useMemo(

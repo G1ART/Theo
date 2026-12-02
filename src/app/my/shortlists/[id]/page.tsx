@@ -50,9 +50,12 @@ import { SelectionAddWorks } from "@/components/board/SelectionAddWorks";
 import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
 import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
 import {
-  groupsFrom,
+  orderBandsLike,
   orderSelectionItems,
   placeArtworks,
+  positionForNewTheme,
+  themePositionsFromGroups,
+  visualGroups,
   type Group,
 } from "@/lib/shortlists/arrange";
 import { supabase } from "@/lib/supabase/client";
@@ -214,10 +217,16 @@ function ShortlistDetailContent() {
     setItems((prev) => applyItemGroups(prev, groups));
     setThemes((prev) => {
       const byId = new Map(prev.map((theme) => [theme.id, theme]));
-      return themeIds.flatMap((themeId, index) => {
+      const positions = themePositionsFromGroups(groups, themeIds);
+      const next = positions.flatMap(({ id: themeId, position }) => {
         const theme = byId.get(themeId);
-        return theme ? [{ ...theme, position: index }] : [];
+        return theme ? [{ ...theme, position }] : [];
       });
+      const seen = new Set(next.map((theme) => theme.id));
+      for (const theme of prev) {
+        if (!seen.has(theme.id)) next.push(theme);
+      }
+      return next;
     });
     if (!id) return;
     const { error } = await saveShortlistArrangement(id, groups, themeIds);
@@ -228,7 +237,7 @@ function ShortlistDetailContent() {
     if (!id || !canArrange) return;
     const themeId = crypto.randomUUID();
     const name = t("boards.theme.newName");
-    const position = themes.length;
+    const position = positionForNewTheme(themes.map((theme) => theme.position));
     const optimistic: ShortlistThemeRow = {
       id: themeId,
       shortlist_id: id,
@@ -236,13 +245,13 @@ function ShortlistDetailContent() {
       position,
       created_at: new Date().toISOString(),
     };
-    setThemes((prev) => [...prev, optimistic]);
+    setThemes((prev) => (prev.some((theme) => theme.id === themeId) ? prev : [...prev, optimistic]));
     const { error } = await createShortlistTheme(id, { id: themeId, name, position });
     if (error) {
       setThemes((prev) => prev.filter((theme) => theme.id !== themeId));
       setArrangeError(true);
     }
-  }, [canArrange, id, t, themes.length]);
+  }, [canArrange, id, t, themes]);
 
   const renameTheme = useCallback(async (themeId: string, name: string) => {
     const trimmed = name.trim().slice(0, 80);
@@ -270,12 +279,13 @@ function ShortlistDetailContent() {
         return itemId ? [itemId] : [];
       }),
     }));
-    const current = groupsFrom(
+    const current = visualGroups(
       items.map((item) => ({ id: item.id, themeId: item.theme_id ?? null })),
-      themeIds,
+      themes.map((theme) => ({ id: theme.id, position: theme.position })),
     );
-    void persistArrangement(placeArtworks(current, mapped, artworkItemIds), themeIds);
-  }, [items, persistArrangement]);
+    const placed = placeArtworks(current, mapped, artworkItemIds);
+    void persistArrangement(orderBandsLike(placed, mapped), themeIds);
+  }, [items, persistArrangement, themes]);
 
   const orderedItems = useMemo(
     () => orderSelectionItems(
@@ -535,7 +545,9 @@ function ShortlistDetailContent() {
                 : null,
               themeId: item.theme_id ?? null,
             }))}
-            themes={[...themes].sort((a, b) => a.position - b.position).map((theme) => ({ id: theme.id, name: theme.name }))}
+            themes={[...themes]
+              .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+              .map((theme) => ({ id: theme.id, name: theme.name, position: theme.position }))}
             canEdit={canArrange}
             countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
             noneLabel={t("boards.theme.none")}

@@ -198,6 +198,110 @@ const root = process.cwd();
   );
   assert.deepEqual(grouped.map((row) => row.id), ["top", "mid", "late"]);
 
+  const existing = [
+    { id: "A", position: 0 },
+    { id: "B", position: 1 },
+  ];
+  const firstPosition = arrange.positionForNewTheme(existing.map((theme) => theme.position));
+  const secondPosition = arrange.positionForNewTheme([...existing.map((theme) => theme.position), firstPosition]);
+  assert.equal(firstPosition, -2);
+  assert.equal(secondPosition, -3);
+  assert.deepEqual(existing.map((theme) => theme.position), [0, 1]);
+  const stacked = arrange.themesAroundUnthemed([
+    ...existing,
+    { id: "C", position: firstPosition },
+    { id: "D", position: secondPosition },
+  ]);
+  assert.deepEqual(stacked.above.map((theme) => theme.id), ["D", "C"]);
+  assert.deepEqual(stacked.below.map((theme) => theme.id), ["A", "B"]);
+
+  const withNew = arrange.visualGroups(
+    [
+      { id: "free1", themeId: null },
+      { id: "free2", themeId: null },
+      { id: "a1", themeId: "A" },
+      { id: "b1", themeId: "B" },
+    ],
+    [
+      { id: "B", position: 1 },
+      { id: "A", position: 0 },
+      { id: "C", position: firstPosition },
+    ],
+  );
+  assert.deepEqual(withNew.map((group) => group.themeId), ["C", null, "A", "B"]);
+  assert.deepEqual(withNew.find((group) => group.themeId === null)?.ids, ["free1", "free2"]);
+  assert.deepEqual(withNew.find((group) => group.themeId === "A")?.ids, ["a1"]);
+  assert.deepEqual(withNew.find((group) => group.themeId === "B")?.ids, ["b1"]);
+
+  const dropped = arrange.dropIntoTheme(withNew, ["free1", "free2"], "C");
+  assert.deepEqual(dropped.find((group) => group.themeId === "C")?.ids, ["free1", "free2"]);
+  assert.deepEqual(dropped.find((group) => group.themeId === null)?.ids, []);
+  assert.deepEqual(dropped.find((group) => group.themeId === "A")?.ids, ["a1"]);
+  assert.deepEqual(dropped.find((group) => group.themeId === "B")?.ids, ["b1"]);
+  assert.deepEqual(arrange.themePositionsFromGroups(dropped), [
+    { id: "C", position: -2 },
+    { id: "A", position: 0 },
+    { id: "B", position: 1 },
+  ]);
+  assert.deepEqual(
+    arrange.themePositionsFromGroups([
+      { themeId: null, ids: [] },
+      { themeId: "A", ids: [] },
+      { themeId: "B", ids: [] },
+    ]),
+    [
+      { id: "A", position: 0 },
+      { id: "B", position: 1 },
+    ],
+  );
+
+  const lifted = arrange.orderSelectionItems(
+    [
+      { id: "a1", position: 1, createdAt: "2020-01-01", themeId: "A" },
+      { id: "free", position: 0, createdAt: "2020-01-01", themeId: null },
+      { id: "c1", position: 4, createdAt: "2020-01-03", themeId: "C" },
+    ],
+    [
+      { id: "A", position: 0 },
+      { id: "B", position: 1 },
+      { id: "C", position: -2 },
+    ],
+  );
+  assert.deepEqual(lifted.map((row) => row.id), ["c1", "free", "a1"]);
+
+  const liftedSections = arrange.pdfSections(
+    ["c1", "free", "a1"],
+    new Map<string, string | null>([
+      ["c1", "C"],
+      ["free", null],
+      ["a1", "A"],
+    ]),
+    [
+      { id: "A", name: "회화", position: 0 },
+      { id: "C", name: "새 테마", position: -2 },
+      { id: "B", name: "빈 테마", position: 1 },
+    ],
+  );
+  assert.deepEqual(liftedSections, [
+    { title: "새 테마", ids: ["c1"] },
+    { title: null, ids: ["free"] },
+    { title: "회화", ids: ["a1"] },
+  ]);
+
+  const keptBands = arrange.orderBandsLike(
+    [
+      { themeId: null, ids: ["show", "free"] },
+      { themeId: "A", ids: ["a1"] },
+      { themeId: "C", ids: ["c1"] },
+    ],
+    [{ themeId: "C" }, { themeId: null }, { themeId: "A" }],
+  );
+  assert.deepEqual(keptBands.map((group) => [group.themeId, group.ids]), [
+    ["C", ["c1"]],
+    [null, ["show", "free"]],
+    ["A", ["a1"]],
+  ]);
+
   console.log("selection-arrange: ok");
 })().catch((error) => {
   console.error(error);

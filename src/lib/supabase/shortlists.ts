@@ -10,7 +10,7 @@ import {
   selectionAppendAllowed,
   type SelectionAppendAccess,
 } from "@/lib/shortlists/appendArtworks";
-import type { Group } from "@/lib/shortlists/arrange";
+import { themePositionsFromGroups, type Group } from "@/lib/shortlists/arrange";
 
 export type ShortlistRow = {
   id: string;
@@ -773,7 +773,7 @@ export async function saveShortlistArrangement(
       position += 1;
     }
   }
-  const themePositions = themeIds.map((id, index) => ({ id, position: index }));
+  const themePositions = themePositionsFromGroups(groups, themeIds);
   const { error } = await supabase.rpc("save_shortlist_arrangement", {
     p_shortlist_id: shortlistId,
     p_items: items,
