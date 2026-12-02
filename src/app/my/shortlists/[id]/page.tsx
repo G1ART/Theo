@@ -50,6 +50,7 @@ import { HangShortlistInSpaceCta } from "@/components/simulation/HangShortlistIn
 import { SelectionPdfPanel } from "@/components/board/SelectionPdfPanel";
 import { SelectionAddWorks } from "@/components/board/SelectionAddWorks";
 import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
+import { SelectionSortControl } from "@/components/board/SelectionSortControl";
 import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
 import {
   arrangeViewHref,
@@ -58,6 +59,9 @@ import {
   SELECTION_SORTS,
   selectionRowFacts,
   sortedSelectionGroups,
+  sortKeyOf,
+  stackSort,
+  withoutSortKind,
   orderBandsLike,
   orderSelectionItems,
   placeArtworks,
@@ -68,6 +72,8 @@ import {
   workAreaCm2,
   type Group,
   type SelectionSort,
+  type SortCriterion,
+  type SortKind,
 } from "@/lib/shortlists/arrange";
 import { supabase } from "@/lib/supabase/client";
 
@@ -85,6 +91,7 @@ function ShortlistDetailContent() {
   const [actorId, setActorId] = useState<string | null>(null);
   const [arrangeError, setArrangeError] = useState(false);
   const [listSort, setListSort] = useState<SelectionSort>("selection");
+  const [sortStack, setSortStack] = useState<SortCriterion[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -246,12 +253,17 @@ function ShortlistDetailContent() {
     setArrangeError(Boolean(error));
   }, [id]);
 
-  const applyListSort = useCallback((key: SelectionSort) => {
+  const applyListSort = useCallback((key: SelectionSort, replacing?: readonly SortCriterion[]) => {
+    const nextStack = replacing ?? (key === "selection" ? [] : stackSort(sortStack, key));
+    setSortStack(nextStack.map((item) => ({ ...item })));
+    if (nextStack.length === 0) {
+      setListSort("selection");
+      return;
+    }
     setListSort(key);
-    if (key === "selection") return;
     const groups = screenGroups(items, themes);
     const artworkIds = new Set(items.flatMap((item) => (item.artwork_id ? [item.id] : [])));
-    const facts = new Map<string, { year: number | null; areaCm2: number | null }>();
+    const facts = new Map<string, { year: number | null; areaCm2: number | null; title: string | null }>();
     for (const item of items) {
       if (!item.artwork_id) continue;
       facts.set(item.id, {
@@ -266,13 +278,26 @@ function ShortlistDetailContent() {
               dimsConfirmedAt: item.artwork.dims_confirmed_at,
             })
           : null,
+        title: item.artwork
+          ? pickLocalizedArtworkTitle(item.artwork, locale) || item.artwork.title || ""
+          : "",
       });
     }
-    const next = sortedSelectionGroups(groups, facts, artworkIds, key);
+    const next = sortedSelectionGroups(groups, facts, artworkIds, nextStack);
     if (sameGroups(groups, next)) return;
     const themeIds = next.flatMap((group) => (group.themeId ? [group.themeId] : []));
     void persistArrangement(next, themeIds);
-  }, [items, persistArrangement, themes]);
+  }, [items, locale, persistArrangement, sortStack, themes]);
+
+  const removeListSort = useCallback((kind: SortKind) => {
+    const nextStack = withoutSortKind(sortStack, kind);
+    if (nextStack.length === 0) {
+      setListSort("selection");
+      setSortStack([]);
+      return;
+    }
+    applyListSort(sortKeyOf(nextStack[nextStack.length - 1]), nextStack);
+  }, [applyListSort, sortStack]);
 
   const addTheme = useCallback(async () => {
     if (!id || !canArrange) return;
@@ -566,6 +591,7 @@ function ShortlistDetailContent() {
         unthemedPinned={Boolean(shortlist.unthemed_pinned) || themes.length > 0}
         onPersist={(groups, themeIds) => {
           setListSort("selection");
+          setSortStack([]);
           persistArtworks(groups, themeIds);
         }}
         items={items.map((item) => ({
@@ -664,21 +690,28 @@ function ShortlistDetailContent() {
         addThemeLabel={t("boards.theme.add")}
         onAddTheme={canArrange && items.length > 0 ? () => { void addTheme(); } : undefined}
         extra={canArrange && items.length > 0 ? (
-          <label className="inline-flex items-center gap-1.5 text-sm text-zinc-600">
-            {t("boards.arrange.sort")}
-            <select
-              value={listSort}
-              onChange={(event) => {
-                const value = event.target.value;
-                if ((SELECTION_SORTS as readonly string[]).includes(value)) applyListSort(value as SelectionSort);
-              }}
-              className="rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-700"
-            >
-              {SELECTION_SORTS.map((key) => (
-                <option key={key} value={key}>{t(`boards.arrange.sort.${key}`)}</option>
-              ))}
-            </select>
-          </label>
+          <SelectionSortControl
+            caption={t("boards.arrange.sort")}
+            criteria={sortStack.map((criterion) => ({
+              kind: criterion.kind,
+              label: t(`boards.arrange.sort.${sortKeyOf(criterion)}`),
+            }))}
+            emptyLabel={t(`boards.arrange.sort.${listSort}`)}
+            addLabel={t("boards.arrange.sort.add")}
+            removeLabel={t("boards.arrange.sort.remove")}
+            options={SELECTION_SORTS.map((key) => ({
+              value: key,
+              label: t(`boards.arrange.sort.${key}`),
+            }))}
+            onChoose={(value) => {
+              if ((SELECTION_SORTS as readonly string[]).includes(value)) applyListSort(value as SelectionSort);
+            }}
+            onRemove={(kind) => {
+              if (kind === "year" || kind === "area" || kind === "title") removeListSort(kind);
+            }}
+            className="inline-flex flex-wrap items-center gap-1.5 text-sm text-zinc-600"
+            selectClassName="rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-700"
+          />
         ) : null}
       />
 
@@ -717,6 +750,7 @@ function ShortlistDetailContent() {
             downLabel={t("boards.pdf.down")}
             onArrange={(groups, themeIds) => {
               setListSort("selection");
+              setSortStack([]);
               void persistArrangement(groups, themeIds);
             }}
             onRenameTheme={canArrange ? (themeId, name) => { void renameTheme(themeId, name); } : undefined}

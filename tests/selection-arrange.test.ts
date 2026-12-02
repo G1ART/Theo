@@ -11,6 +11,7 @@ const root = process.cwd();
 
 (async () => {
   const arrange = await import("../src/lib/shortlists/arrange");
+  const sortOrder = await import("../src/lib/selectionPdf/order");
   const { messages } = await import("../src/lib/i18n/messages");
 
   assert.equal(messages.ko["boards.theme.add"], "테마 추가");
@@ -31,12 +32,24 @@ const root = process.cwd();
   assert.equal(messages.ko["boards.arrange.sort.yearDesc"], "연도 최근순");
   assert.equal(messages.ko["boards.arrange.sort.areaAsc"], "크기 작은순");
   assert.equal(messages.ko["boards.arrange.sort.areaDesc"], "크기 큰순");
+  assert.equal(messages.ko["boards.arrange.sort.titleAsc"], "제목 오름차순");
+  assert.equal(messages.ko["boards.arrange.sort.titleDesc"], "제목 내림차순");
+  assert.equal(messages.ko["boards.arrange.sort.add"], "정렬 추가");
+  assert.equal(messages.ko["boards.arrange.sort.remove"], "빼기");
+  assert.equal(messages.ko["boards.pdf.sort.titleAsc"], "제목 오름차순");
+  assert.equal(messages.ko["boards.pdf.sort.titleDesc"], "제목 내림차순");
+  assert.equal(messages.ko["boards.pdf.sort.add"], "정렬 추가");
   assert.equal(messages.en["boards.arrange.sort"], "Order");
   assert.equal(messages.en["boards.arrange.sort.selection"], "Selection order");
   assert.equal(messages.en["boards.arrange.sort.yearAsc"], "Year, oldest first");
   assert.equal(messages.en["boards.arrange.sort.yearDesc"], "Year, newest first");
   assert.equal(messages.en["boards.arrange.sort.areaAsc"], "Size, smallest first");
   assert.equal(messages.en["boards.arrange.sort.areaDesc"], "Size, largest first");
+  assert.equal(messages.en["boards.arrange.sort.titleAsc"], "Title, ascending");
+  assert.equal(messages.en["boards.arrange.sort.titleDesc"], "Title, descending");
+  assert.equal(messages.en["boards.arrange.sort.add"], "Add sort");
+  assert.equal(messages.en["boards.pdf.sort.titleAsc"], "Title, ascending");
+  assert.equal(messages.en["boards.pdf.sort.titleDesc"], "Title, descending");
 
   assert.equal(arrange.arrangeViewHref("row", { artworkId: "art-1" }), null);
   assert.equal(arrange.arrangeViewHref("row", { artworkId: "art-1", exhibitionId: "ex-1" }), null);
@@ -609,14 +622,163 @@ const root = process.cwd();
   const flatYear = arrange.sortedSelectionGroups(flatBands, sortFacts, sortArt, "yearAsc");
   assert.deepEqual(flatYear, [{ themeId: null, ids: ["show", "c2", "c1", "missing"] }]);
 
+  const titled = [
+    { id: "old-ha", year: 1990, areaCm2: 1, title: "하", selectionIndex: 0 },
+    { id: "new-ga", year: 2020, areaCm2: 1, title: "가", selectionIndex: 1 },
+    { id: "none-ha", year: null, areaCm2: 1, title: "하", selectionIndex: 2 },
+    { id: "none-ga", year: null, areaCm2: 1, title: "가", selectionIndex: 3 },
+    { id: "none-empty", year: null, areaCm2: null, title: "  ", selectionIndex: 4 },
+  ];
+  const yearThenTitle = sortOrder.sortWorks(titled, [
+    { kind: "year", direction: "asc" },
+    { kind: "title", direction: "desc" },
+  ]);
+  assert.deepEqual(yearThenTitle.map((row) => row.id), ["old-ha", "new-ga", "none-ha", "none-ga", "none-empty"]);
+  const yearDescThenTitle = sortOrder.sortWorks(titled, [
+    { kind: "year", direction: "desc" },
+    { kind: "title", direction: "desc" },
+  ]);
+  assert.deepEqual(yearDescThenTitle.map((row) => row.id), ["new-ga", "old-ha", "none-ha", "none-ga", "none-empty"]);
+
+  const numerals = sortOrder.sortWorks(
+    [
+      { id: "ten", year: 2000, areaCm2: null, title: "10", selectionIndex: 0 },
+      { id: "two", year: 2000, areaCm2: null, title: "2", selectionIndex: 1 },
+      { id: "nine", year: 2000, areaCm2: null, title: "작품 9", selectionIndex: 2 },
+      { id: "workTen", year: 2000, areaCm2: null, title: "작품 10", selectionIndex: 3 },
+      { id: "workTwo", year: 2000, areaCm2: null, title: "작품 2", selectionIndex: 4 },
+    ],
+    "titleAsc",
+  );
+  assert.deepEqual(numerals.map((row) => row.id), ["two", "ten", "workTwo", "nine", "workTen"]);
+
+  const hangul = sortOrder.sortWorks(
+    [
+      { id: "da", year: null, areaCm2: null, title: "다람쥐", selectionIndex: 0 },
+      { id: "ga", year: null, areaCm2: null, title: "가을", selectionIndex: 1 },
+      { id: "na", year: null, areaCm2: null, title: "나비", selectionIndex: 2 },
+      { id: "empty", year: null, areaCm2: null, title: "", selectionIndex: 3 },
+    ],
+    "titleAsc",
+  );
+  assert.deepEqual(hangul.map((row) => row.id), ["ga", "na", "da", "empty"]);
+  const hangulDesc = sortOrder.sortWorks(hangul, "titleDesc");
+  assert.deepEqual(hangulDesc.map((row) => row.id), ["da", "na", "ga", "empty"]);
+
+  const cased = sortOrder.sortWorks(
+    [
+      { id: "b", year: null, areaCm2: null, title: "Banana", selectionIndex: 0 },
+      { id: "a2", year: null, areaCm2: null, title: "apple", selectionIndex: 1 },
+      { id: "a1", year: null, areaCm2: null, title: "Apple", selectionIndex: 2 },
+    ],
+    "titleAsc",
+  );
+  assert.deepEqual(cased.map((row) => row.id), ["a2", "a1", "b"]);
+
+  let rules = sortOrder.stackSort([], "yearAsc");
+  rules = sortOrder.stackSort(rules, "titleDesc");
+  assert.deepEqual(rules, [
+    { kind: "year", direction: "asc" },
+    { kind: "title", direction: "desc" },
+  ]);
+  rules = sortOrder.stackSort(rules, "yearDesc");
+  assert.deepEqual(rules, [
+    { kind: "year", direction: "desc" },
+    { kind: "title", direction: "desc" },
+  ]);
+  assert.equal(rules.filter((item) => item.kind === "year").length, 1);
+  const withArea = sortOrder.stackSort(rules, "areaAsc");
+  const three = sortOrder.stackSort(withArea, "titleAsc");
+  assert.deepEqual(three, [
+    { kind: "year", direction: "desc" },
+    { kind: "title", direction: "asc" },
+    { kind: "area", direction: "asc" },
+  ]);
+  assert.equal(three.filter((item) => item.kind === "year").length, 1);
+  assert.deepEqual(sortOrder.stackSort(three, "selection"), []);
+  assert.deepEqual(sortOrder.sortWorks(titled, "selection").map((row) => row.id), titled.map((row) => row.id));
+
+  const titleBands = [
+    { themeId: "A", ids: ["old-ha", "new-ga", "none-ha", "none-ga", "none-empty"] },
+    { themeId: null, ids: ["show", "ten", "two"] },
+    { themeId: "B", ids: ["da", "ga", "na"] },
+  ];
+  const titleFacts = new Map<string, { year: number | null; areaCm2: number | null; title: string | null }>([
+    ["old-ha", { year: 1990, areaCm2: 1, title: "하" }],
+    ["new-ga", { year: 2020, areaCm2: 1, title: "가" }],
+    ["none-ha", { year: null, areaCm2: 1, title: "하" }],
+    ["none-ga", { year: null, areaCm2: 1, title: "가" }],
+    ["none-empty", { year: null, areaCm2: null, title: "" }],
+    ["ten", { year: 2000, areaCm2: 5, title: "10" }],
+    ["two", { year: 2000, areaCm2: 5, title: "2" }],
+    ["da", { year: 1980, areaCm2: 1, title: "다람쥐" }],
+    ["ga", { year: 1980, areaCm2: 1, title: "가을" }],
+    ["na", { year: 1980, areaCm2: 1, title: "나비" }],
+  ]);
+  const titleArt = new Set([...titleFacts.keys()]);
+  const stackedBands = arrange.sortedSelectionGroups(titleBands, titleFacts, titleArt, [
+    { kind: "year", direction: "asc" },
+    { kind: "title", direction: "desc" },
+  ]);
+  assert.deepEqual(stackedBands.map((group) => group.themeId), ["A", null, "B"]);
+  assert.deepEqual(stackedBands[0].ids, ["old-ha", "new-ga", "none-ha", "none-ga", "none-empty"]);
+  assert.deepEqual(stackedBands[1].ids, ["show", "ten", "two"]);
+  assert.deepEqual(stackedBands[2].ids, ["da", "na", "ga"]);
+  assert.deepEqual(arrange.themePositionsFromGroups(stackedBands), arrange.themePositionsFromGroups(titleBands));
+  const titleOnly = arrange.sortedSelectionGroups(titleBands, titleFacts, titleArt, "titleAsc");
+  assert.deepEqual(titleOnly.map((group) => group.themeId), ["A", null, "B"]);
+  assert.deepEqual(titleOnly[0].ids, ["new-ga", "none-ga", "old-ha", "none-ha", "none-empty"]);
+  assert.deepEqual(titleOnly[1].ids, ["show", "two", "ten"]);
+  assert.deepEqual(titleOnly[2].ids, ["ga", "na", "da"]);
+  const keptStack = arrange.sortedSelectionGroups(titleBands, titleFacts, titleArt, []);
+  assert.deepEqual(keptStack, titleBands);
+
+  const pdfStacked = arrange.pdfDisplayedOrder(
+    {
+      ids: ["new-ga", "old-ha", "none-ha", "none-empty"],
+      themeOf: { "new-ga": "A", "old-ha": "A", "none-ha": "A", "none-empty": null },
+      themeIds: ["A"],
+    },
+    titleFacts,
+    [
+      { kind: "year", direction: "asc" },
+      { kind: "title", direction: "desc" },
+    ],
+  );
+  assert.equal(pdfStacked.saves, false);
+  assert.deepEqual(pdfStacked.themeIds, ["A"]);
+  assert.deepEqual(pdfStacked.themeOf, { "new-ga": "A", "old-ha": "A", "none-ha": "A", "none-empty": null });
+  assert.deepEqual(
+    pdfStacked.order.filter((id) => pdfStacked.themeOf[id] === "A"),
+    ["old-ha", "new-ga", "none-ha"],
+  );
+  assert.deepEqual(
+    pdfStacked.order.filter((id) => pdfStacked.themeOf[id] == null),
+    ["none-empty"],
+  );
+
+  const orderSrc = readFileSync(`${root}/src/lib/selectionPdf/order.ts`, "utf8");
+  assert.equal(orderSrc.includes('new Intl.Collator(["ko", "en"], { numeric: true, sensitivity: "base" })'), true);
+  assert.equal(readFileSync(`${root}/src/lib/shortlists/arrange.ts`, "utf8").includes("Intl.Collator"), false);
+  assert.equal(page.includes("Intl.Collator"), false);
+  assert.equal(panel.includes("Intl.Collator"), false);
+
   assert.equal(page.includes("sortedSelectionGroups"), true);
   assert.equal(page.includes("workAreaCm2"), true);
   assert.equal(page.includes("boards.arrange.sort"), true);
   assert.equal(page.includes("setListSort(\"selection\")"), true);
+  assert.equal(page.includes("setSortStack([])"), true);
+  assert.equal(page.includes("boards.arrange.sort.add"), true);
+  assert.equal(page.includes("stackSort"), true);
   const sortApply = page.slice(page.indexOf("const applyListSort"), page.indexOf("const addTheme"));
   assert.equal(sortApply.includes("persistArrangement"), true);
+  assert.equal(sortApply.includes("stackSort"), true);
   assert.equal(sortApply.includes("fetch("), false);
   assert.equal(panel.includes("boards.arrange.sort"), false);
+  assert.equal(panel.includes("\"titleAsc\""), true);
+  assert.equal(panel.includes("\"titleDesc\""), true);
+  assert.equal(panel.includes("boards.pdf.sort.add"), true);
+  assert.equal(panel.includes("stackSort"), true);
   assert.equal(panel.includes("pdfDisplayedOrder"), true);
   const addWorks = readFileSync(`${root}/src/components/board/SelectionAddWorks.tsx`, "utf8");
   assert.equal(addWorks.includes("{extra}"), true);

@@ -1,5 +1,13 @@
 import { dimensionCaption } from "@/lib/selectionPdf/caption";
-import { sortWorks, type SortKey } from "@/lib/selectionPdf/order";
+import {
+  criteriaOf,
+  sortWorks,
+  type SortCriterion,
+  type SortKey,
+} from "@/lib/selectionPdf/order";
+
+export { stackSort, withoutSortKind, sortKeyOf } from "@/lib/selectionPdf/order";
+export type { SortCriterion, SortKind } from "@/lib/selectionPdf/order";
 
 /** One band of a selection. `themeId` null is the unthemed band. */
 export type Group = {
@@ -314,6 +322,13 @@ type ThemedWork = {
   id: string;
   year: number | null;
   areaCm2: number | null;
+  title?: string | null;
+};
+
+type WorkFacts = {
+  year: number | null;
+  areaCm2: number | null;
+  title?: string | null;
 };
 
 /**
@@ -322,7 +337,7 @@ type ThemedWork = {
  */
 export function sortWithinThemes<T extends ThemedWork>(
   groups: readonly { themeId: string | null; items: readonly T[] }[],
-  key: SortKey,
+  key: SortKey | readonly SortCriterion[],
   themed: boolean,
 ): { themeId: string | null; items: T[] }[] {
   const sortBand = (items: readonly T[]) =>
@@ -466,8 +481,16 @@ export function placeArtworks(
   });
 }
 
-/** Saved-order choices on the selection page. Year and size write that order. */
-export const SELECTION_SORTS = ["selection", "yearAsc", "yearDesc", "areaAsc", "areaDesc"] as const;
+/** Saved-order choices on the selection page. A stack of these writes that order. */
+export const SELECTION_SORTS = [
+  "selection",
+  "yearAsc",
+  "yearDesc",
+  "areaAsc",
+  "areaDesc",
+  "titleAsc",
+  "titleDesc",
+] as const;
 export type SelectionSort = (typeof SELECTION_SORTS)[number];
 
 /**
@@ -489,15 +512,16 @@ export function workAreaCm2(input: {
 /**
  * Sort works inside each theme, or the whole list when there is no theme.
  * Exhibitions keep their slots. Theme order and membership stay.
- * `selection` and `manual` leave the groups as they are.
+ * An empty stack, `selection`, and `manual` leave the groups as they are.
+ * Missing year or area stays at the end of that key; later keys still apply there.
  */
-export function sortedSelectionGroups(
+export function sortedSelectionGroups<T extends WorkFacts>(
   groups: readonly Group[],
-  facts: ReadonlyMap<string, { year: number | null; areaCm2: number | null }>,
+  facts: ReadonlyMap<string, T>,
   artworkIds: ReadonlySet<string>,
-  key: SortKey,
+  key: SortKey | readonly SortCriterion[],
 ): Group[] {
-  if (key === "selection" || key === "manual") {
+  if (criteriaOf(key).length === 0) {
     return groups.map((group) => ({ themeId: group.themeId, ids: [...group.ids] }));
   }
   const themed = groups.some((group) => group.themeId != null);
@@ -506,7 +530,12 @@ export function sortedSelectionGroups(
     items: group.ids.flatMap((id) => {
       if (!artworkIds.has(id)) return [];
       const fact = facts.get(id);
-      return [{ id, year: fact?.year ?? null, areaCm2: fact?.areaCm2 ?? null }];
+      return [{
+        id,
+        year: fact?.year ?? null,
+        areaCm2: fact?.areaCm2 ?? null,
+        title: fact?.title ?? null,
+      }];
     }),
   }));
   const sorted = sortWithinThemes(artworkGroups, key, themed);
@@ -717,17 +746,17 @@ export function pdfArrangeCommit(
 }
 
 /**
- * Year and size in the PDF panel reorder this file only.
+ * Year, size, and title in the PDF panel reorder this file only.
  * Theme membership stays on the saved map, and nothing here is a save.
  */
-export function pdfDisplayedOrder(
+export function pdfDisplayedOrder<T extends WorkFacts>(
   saved: {
     ids: readonly string[];
     themeOf: Readonly<Record<string, string | null>>;
     themeIds: readonly string[];
   },
-  works: ReadonlyMap<string, { year: number | null; areaCm2: number | null }>,
-  sort: SortKey,
+  works: ReadonlyMap<string, T>,
+  sort: SortKey | readonly SortCriterion[],
 ): {
   order: string[];
   themeOf: Record<string, string | null>;
@@ -737,7 +766,7 @@ export function pdfDisplayedOrder(
   const themeOf: Record<string, string | null> = {};
   for (const id of Object.keys(saved.themeOf)) themeOf[id] = saved.themeOf[id] ?? null;
   const themeIds = [...saved.themeIds];
-  if (sort === "selection" || sort === "manual") {
+  if (criteriaOf(sort).length === 0) {
     return { order: [...saved.ids], themeOf, themeIds, saves: false };
   }
   const order = sortWithinThemes(
@@ -749,7 +778,7 @@ export function pdfDisplayedOrder(
       items: band.ids.flatMap((id) => {
         const work = works.get(id);
         if (!work) return [];
-        return [{ id, year: work.year, areaCm2: work.areaCm2 }];
+        return [{ id, year: work.year, areaCm2: work.areaCm2, title: work.title ?? null }];
       }),
     })),
     sort,

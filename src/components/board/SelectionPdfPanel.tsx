@@ -8,9 +8,17 @@ import { useT } from "@/lib/i18n/useT";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { supabase } from "@/lib/supabase/client";
 import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
+import { SelectionSortControl } from "@/components/board/SelectionSortControl";
 import { selectionDisplayName } from "@/lib/selectionPdf/caption";
 import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
-import { type SortKey } from "@/lib/selectionPdf/order";
+import {
+  sortKeyOf,
+  stackSort,
+  withoutSortKind,
+  type SortCriterion,
+  type SortKey,
+  type SortKind,
+} from "@/lib/selectionPdf/order";
 import {
   orderSelectionItems,
   pdfArrangeCommit,
@@ -74,7 +82,16 @@ type CaptionDraft = {
   dimensions: string;
 };
 
-const SORTS: SortKey[] = ["selection", "yearAsc", "yearDesc", "areaAsc", "areaDesc", "manual"];
+const SORTS: SortKey[] = [
+  "selection",
+  "yearAsc",
+  "yearDesc",
+  "areaAsc",
+  "areaDesc",
+  "titleAsc",
+  "titleDesc",
+  "manual",
+];
 
 export function SelectionPdfPanel({
   shortlistId,
@@ -103,6 +120,7 @@ export function SelectionPdfPanel({
   const [themeOrder, setThemeOrder] = useState<string[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<SortKey>("selection");
+  const [sortStack, setSortStack] = useState<SortCriterion[]>([]);
   const sortRef = useRef(sort);
   sortRef.current = sort;
   const [paper, setPaper] = useState<"a4" | "letter">("a4");
@@ -162,6 +180,7 @@ export function SelectionPdfPanel({
     setIssuerKo(selectionDisplayName(json.issuer.ko));
     setIssuerEn(selectionDisplayName(json.issuer.en));
     setSort("selection");
+    setSortStack([]);
     setCaptions({});
     setPdfUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -202,7 +221,7 @@ export function SelectionPdfPanel({
     }
     const allowed = new Set(plan.works.map((work) => work.id));
     const saved = savedArtworkState(items, themes, allowed);
-    const displayed = pdfDisplayedOrder(saved, byId, sort);
+    const displayed = pdfDisplayedOrder(saved, byId, sortStack);
     setOrder((prev) => (sameIds(prev, displayed.order) ? prev : displayed.order));
     setThemeOrder((prev) => (sameIds(prev, displayed.themeIds) ? prev : displayed.themeIds));
     setThemeOf((prev) => {
@@ -212,7 +231,7 @@ export function SelectionPdfPanel({
       if (prevKeys.length === nextKeys.length && nextKeys.every((id) => prev[id] === next[id])) return prev;
       return next;
     });
-  }, [byId, items, plan, savedKey, sort, themes]);
+  }, [byId, items, plan, savedKey, sort, sortStack, themes]);
 
   const selectedIds = order.filter((id) => checked.has(id));
   const themeList = themeOrder.flatMap((id) => {
@@ -232,7 +251,29 @@ export function SelectionPdfPanel({
     .replace("{pages}", String(pdfPageCount(sections)));
 
   const applySort = (next: SortKey) => {
+    if (next === "selection" || next === "manual") {
+      setSortStack([]);
+      setSort(next);
+      sortRef.current = next;
+      return;
+    }
+    const nextStack = stackSort(sortStack, next);
+    setSortStack(nextStack);
     setSort(next);
+    sortRef.current = next;
+  };
+
+  const removePdfSort = (kind: SortKind) => {
+    const nextStack = withoutSortKind(sortStack, kind);
+    setSortStack(nextStack);
+    if (nextStack.length === 0) {
+      setSort("selection");
+      sortRef.current = "selection";
+      return;
+    }
+    const next = sortKeyOf(nextStack[nextStack.length - 1]);
+    setSort(next);
+    sortRef.current = next;
   };
 
   const arrangePdf = (nextGroups: Group[], nextThemeIds: string[]) => {
@@ -242,6 +283,7 @@ export function SelectionPdfPanel({
     });
     setSort(committed.sort);
     sortRef.current = committed.sort;
+    setSortStack([]);
     setOrder(committed.order);
     setThemeOf(committed.themeOf);
     setThemeOrder(committed.themeIds);
@@ -419,18 +461,26 @@ export function SelectionPdfPanel({
                 >
                   {t("boards.pdf.pick")}
                 </button>
-                <label className="flex items-center gap-1 text-xs text-zinc-600">
-                  {t("boards.pdf.sort")}
-                  <select
-                    value={sort}
-                    onChange={(event) => applySort(event.target.value as SortKey)}
-                    className="rounded border border-zinc-300 px-1 py-1"
-                  >
-                    {SORTS.map((key) => (
-                      <option key={key} value={key}>{t(`boards.pdf.sort.${key}`)}</option>
-                    ))}
-                  </select>
-                </label>
+                <SelectionSortControl
+                  caption={t("boards.pdf.sort")}
+                  criteria={sortStack.map((criterion) => ({
+                    kind: criterion.kind,
+                    label: t(`boards.pdf.sort.${sortKeyOf(criterion)}`),
+                  }))}
+                  emptyLabel={t(`boards.pdf.sort.${sort === "manual" ? "manual" : "selection"}`)}
+                  addLabel={t("boards.pdf.sort.add")}
+                  removeLabel={t("boards.pdf.sort.remove")}
+                  options={SORTS.map((key) => ({
+                    value: key,
+                    label: t(`boards.pdf.sort.${key}`),
+                  }))}
+                  onChoose={(value) => applySort(value as SortKey)}
+                  onRemove={(kind) => {
+                    if (kind === "year" || kind === "area" || kind === "title") removePdfSort(kind);
+                  }}
+                  className="inline-flex flex-wrap items-center gap-1 text-xs text-zinc-600"
+                  selectClassName="rounded border border-zinc-300 px-1 py-1"
+                />
                 <label className="flex items-center gap-1 text-xs text-zinc-600">
                   {t("boards.pdf.paper")}
                   <select value={paper} onChange={(event) => setPaper(event.target.value as "a4" | "letter")} className="rounded border border-zinc-300 px-1 py-1">
