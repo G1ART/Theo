@@ -79,12 +79,16 @@ export function SelectionPdfPanel({
   themes = [],
   canEdit = false,
   onPersist,
+  unthemedHidden = false,
+  unthemedPinned = false,
 }: {
   shortlistId: string;
   items: PanelItem[];
   themes?: { id: string; name: string; position: number }[];
   canEdit?: boolean;
   onPersist?: (groups: Group[], themeIds: string[]) => void;
+  unthemedHidden?: boolean;
+  unthemedPinned?: boolean;
 }) {
   const { t, locale } = useT();
   const { actingAsProfileId } = useActingAs();
@@ -474,6 +478,8 @@ export function SelectionPdfPanel({
                   canEdit
                   countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
                   noneLabel={t("boards.theme.none")}
+                  unthemedHidden={unthemedHidden}
+                  unthemedPinned={unthemedPinned}
                   deleteLabel={t("boards.theme.delete")}
                   collapseLabel={t("boards.theme.collapse")}
                   expandLabel={t("boards.theme.expand")}

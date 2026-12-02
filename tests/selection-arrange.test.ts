@@ -15,9 +15,13 @@ const root = process.cwd();
   assert.equal(messages.ko["boards.theme.add"], "테마 추가");
   assert.equal(messages.ko["boards.theme.none"], "테마 없음");
   assert.equal(messages.ko["boards.theme.count"], "{n}점");
+  assert.equal(messages.ko["boards.theme.duplicate"], "같은 이름의 테마가 있습니다.");
+  assert.equal(messages.ko["boards.theme.unthemedDeleteBlocked"], "작품을 다른 테마로 옮기거나 이 구간 이름을 바꾸세요.");
   assert.equal(messages.en["boards.theme.add"], "Add theme");
   assert.equal(messages.en["boards.theme.none"], "No theme");
   assert.equal(messages.en["boards.theme.count"], "{n} works");
+  assert.equal(messages.en["boards.theme.duplicate"], "A theme with this name already exists.");
+  assert.equal(messages.en["boards.theme.unthemedDeleteBlocked"], "Move these works to another theme, or rename this section.");
 
   const flat = arrange.groupsFrom(
     [
@@ -301,6 +305,93 @@ const root = process.cwd();
     [null, ["show", "free"]],
     ["A", ["a1"]],
   ]);
+
+  const source = [
+    { themeId: "C", ids: ["c1"] },
+    { themeId: null, ids: ["a", "b"] },
+    { themeId: "A", ids: ["a1"] },
+  ];
+  const renamed = arrange.promoteUnthemed(source, ["위", "아래"], "소묘", "N");
+  assert.equal(renamed.ok, true);
+  if (renamed.ok) {
+    assert.equal(renamed.name, "소묘");
+    assert.deepEqual(renamed.groups.map((group) => [group.themeId, group.ids]), [
+      ["C", ["c1"]],
+      ["N", ["a", "b"]],
+      [null, []],
+      ["A", ["a1"]],
+    ]);
+    const positions = arrange.themePositionsFromGroups(renamed.groups);
+    const placedN = positions.find((row) => row.id === "N");
+    const placedC = positions.find((row) => row.id === "C");
+    const placedA = positions.find((row) => row.id === "A");
+    assert.ok(placedN && placedC && placedA);
+    assert.ok(placedN.position < arrange.UNTHEMED_RANK);
+    assert.ok(placedC.position < placedN.position);
+    assert.ok(placedA.position >= 0);
+    const visual = arrange.visualGroups(
+      renamed.groups.flatMap((group) => group.ids.map((id) => ({ id, themeId: group.themeId }))),
+      positions,
+    );
+    const visible = visual.filter(
+      (group) => group.themeId != null || arrange.showUnthemedBand(positions.length, 0, true, true),
+    );
+    assert.deepEqual(visible.map((group) => [group.themeId, group.ids]), [
+      ["C", ["c1"]],
+      ["N", ["a", "b"]],
+      ["A", ["a1"]],
+    ]);
+  }
+  assert.deepEqual(source[1].ids, ["a", "b"]);
+
+  const duplicate = arrange.promoteUnthemed(source, ["소묘", "위"], "  소묘  ", "X");
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) assert.equal(duplicate.reason, "duplicate");
+  const blank = arrange.promoteUnthemed(source, [], "   ", "X");
+  assert.equal(blank.ok, false);
+  if (!blank.ok) assert.equal(blank.reason, "empty");
+
+  const only = [{ themeId: null, ids: ["a", "b", "c"] }];
+  const removed = arrange.dismissUnthemed(only);
+  assert.equal(removed.ok, true);
+  if (removed.ok) {
+    assert.equal(removed.pinned, false);
+    assert.deepEqual(removed.groups, [{ themeId: null, ids: ["a", "b", "c"] }]);
+    assert.equal(arrange.showUnthemedBand(0, removed.groups[0].ids.length, false, true), true);
+    assert.equal(arrange.showUnthemedBand(0, removed.groups[0].ids.length, true, removed.pinned), false);
+  }
+  assert.deepEqual(only[0].ids, ["a", "b", "c"]);
+
+  const blocked = arrange.dismissUnthemed([
+    { themeId: null, ids: ["a", "b"] },
+    { themeId: "A", ids: ["c"] },
+  ]);
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.reason, "occupied");
+  assert.equal(arrange.showUnthemedBand(1, 2, false, true), true);
+  assert.equal(arrange.showUnthemedBand(1, 2, true, true), true);
+
+  const cleared = arrange.dismissUnthemed([
+    { themeId: null, ids: [] },
+    { themeId: "A", ids: ["c"] },
+  ]);
+  assert.equal(cleared.ok, true);
+  if (cleared.ok) {
+    assert.equal(cleared.pinned, true);
+    assert.deepEqual(cleared.groups[1].ids, ["c"]);
+    assert.equal(arrange.showUnthemedBand(1, 0, false, true), true);
+    assert.equal(arrange.showUnthemedBand(1, 0, true, cleared.pinned), false);
+  }
+
+  assert.equal(arrange.showUnthemedBand(0, 4, false, false), false);
+
+  const marked = arrange.arrangementThemePayload(source, [], { hideUnthemed: true, pinUnthemed: false });
+  assert.deepEqual(marked.slice(0, -1), arrange.themePositionsFromGroups(source, []));
+  assert.deepEqual(marked[marked.length - 1], { unthemed_hidden: true, unthemed_pinned: false });
+  assert.deepEqual(
+    arrange.arrangementThemePayload(source, []),
+    arrange.themePositionsFromGroups(source, []),
+  );
 
   console.log("selection-arrange: ok");
 })().catch((error) => {

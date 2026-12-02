@@ -2,11 +2,14 @@
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
+  dismissUnthemed,
   dropIntoTheme,
   moveBlockToGroup,
   moveThemeGroup,
   sameIds,
+  showUnthemedBand,
   stepItem,
+  themeNameDecision,
   visualGroups,
   type Group,
 } from "@/lib/shortlists/arrange";
@@ -129,6 +132,13 @@ export function SelectionArrangeList({
   onArrange,
   onRenameTheme,
   onDeleteTheme,
+  unthemedHidden = false,
+  unthemedPinned = false,
+  freshThemeName,
+  onRenameUnthemed,
+  onDismissUnthemed,
+  duplicateLabel,
+  unthemedBlockedLabel,
   renderLeading,
   renderBody,
   renderTitle,
@@ -147,6 +157,16 @@ export function SelectionArrangeList({
   onArrange: (groups: Group[], themeIds: string[]) => void;
   onRenameTheme?: (id: string, name: string) => void;
   onDeleteTheme?: (id: string) => void;
+  /** Empty unthemed header stays off after the selection dismisses it. */
+  unthemedHidden?: boolean;
+  /** Selection has used a theme, so the unthemed header can stand alone. */
+  unthemedPinned?: boolean;
+  /** Default title of a theme just added from the theme button. Opens the name field. */
+  freshThemeName?: string;
+  onRenameUnthemed?: (name: string) => void;
+  onDismissUnthemed?: () => void;
+  duplicateLabel?: string;
+  unthemedBlockedLabel?: string;
   renderLeading?: (row: ArrangeRow) => ReactNode;
   renderBody?: (row: ArrangeRow) => ReactNode;
   renderTitle?: (row: ArrangeRow) => ReactNode;
@@ -183,7 +203,9 @@ export function SelectionArrangeList({
   const [receiveId, setReceiveId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const cancelEdit = useRef(false);
 
   rowsRef.current = rows;
   themesRef.current = themes;
@@ -208,9 +230,10 @@ export function SelectionArrangeList({
     unseen.sort((a, b) => (a.position ?? Number.POSITIVE_INFINITY) - (b.position ?? Number.POSITIVE_INFINITY) || a.id.localeCompare(b.id));
     const added = unseen[0];
     if (!added) return;
+    if (freshThemeName != null && added.name !== freshThemeName) return;
     setEditingId(added.id);
     setDraft(added.name);
-  }, [onRenameTheme, themes]);
+  }, [freshThemeName, onRenameTheme, themes]);
 
   useEffect(() => {
     const move = stableMove.current;
@@ -471,10 +494,45 @@ export function SelectionArrangeList({
   };
 
   const saveName = (theme: ArrangeTheme) => {
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      setEditingId(null);
+      return;
+    }
     const name = draft.trim();
     setEditingId(null);
     if (!name || name === theme.name) return;
     onRenameTheme?.(theme.id, name);
+  };
+
+  const saveUnthemedName = () => {
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      setEditingId(null);
+      return;
+    }
+    const name = draft.trim().slice(0, 80);
+    setEditingId(null);
+    if (!name || name === noneLabel.trim()) {
+      setNotice(null);
+      return;
+    }
+    if (themeNameDecision(name, themes.map((theme) => theme.name)) === "duplicate") {
+      if (duplicateLabel) setNotice(duplicateLabel);
+      return;
+    }
+    setNotice(null);
+    onRenameUnthemed?.(name);
+  };
+
+  const dismissUnthemedHeader = () => {
+    const verdict = dismissUnthemed(groups);
+    if (!verdict.ok) {
+      if (unthemedBlockedLabel) setNotice(unthemedBlockedLabel);
+      return;
+    }
+    setNotice(null);
+    onDismissUnthemed?.();
   };
 
   const moving = new Set<string>();
@@ -492,66 +550,87 @@ export function SelectionArrangeList({
   const header = (key: string, label: ReactNode, count: number, theme: ArrangeTheme | null, receiving: boolean) => {
     const open = !collapsed.has(key);
     const draggable = Boolean(theme) && canEdit;
+    const editing = theme ? editingId === theme.id : editingId === "none";
+    const canRename = theme ? Boolean(onRenameTheme) : Boolean(onRenameUnthemed);
+    const showDelete = theme ? Boolean(onDeleteTheme) && count === 0 : Boolean(onDismissUnthemed);
     return (
       <div
         data-arrange-id={theme ? `theme:${theme.id}` : "group:none"}
         data-drag-handle={draggable ? "" : undefined}
-        className={`flex items-center gap-2 py-1.5 ${draggable ? "cursor-grab touch-none" : ""}`}
+        className={draggable ? "cursor-grab touch-none" : undefined}
         style={draggable ? { touchAction: "none" } : undefined}
         onPointerDown={theme ? (event) => begin(event, `theme:${theme.id}`) : undefined}
       >
-        <button
-          type="button"
-          className="flex h-8 w-8 shrink-0 items-center justify-center text-[22px] leading-none text-zinc-400"
-          aria-expanded={open}
-          aria-label={open ? collapseLabel : expandLabel}
-          onClick={() => {
-            setCollapsed((prev) => {
-              const next = new Set(prev);
-              if (next.has(key)) next.delete(key);
-              else next.add(key);
-              return next;
-            });
-          }}
+        <div
+          className={`flex items-center gap-2 py-1.5 ${draggable ? "cursor-grab touch-none" : ""}`}
+          style={draggable ? { touchAction: "none" } : undefined}
         >
-          {open ? "▾" : "▸"}
-        </button>
-        {theme && editingId === theme.id ? (
-          <input
-            autoFocus
-            value={draft}
-            aria-label={labelText(theme.name)}
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={() => saveName(theme)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-              if (event.key === "Escape") {
-                setDraft(theme.name);
-                setEditingId(null);
-              }
-            }}
-            onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
-            className="w-40 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-sm text-zinc-800 outline-none"
-          />
-        ) : theme && onRenameTheme ? (
           <button
             type="button"
-            className={`truncate text-sm ${receiving ? "text-zinc-900" : "text-zinc-700"}`}
+            className="flex h-8 w-8 shrink-0 items-center justify-center text-[22px] leading-none text-zinc-400"
+            aria-expanded={open}
+            aria-label={open ? collapseLabel : expandLabel}
             onClick={() => {
-              setEditingId(theme.id);
-              setDraft(theme.name);
+              setCollapsed((prev) => {
+                const next = new Set(prev);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                return next;
+              });
             }}
           >
-            {theme.name}
+            {open ? "▾" : "▸"}
           </button>
-        ) : (
-          <span className={`truncate text-sm ${receiving ? "text-zinc-800" : "text-zinc-500"}`}>{label}</span>
-        )}
-        <span className="text-xs text-zinc-400">{countLabel(count)}</span>
-        {theme && onDeleteTheme && count === 0 ? (
-          <button type="button" className="text-xs text-zinc-400 hover:text-zinc-700" onClick={() => onDeleteTheme(theme.id)}>
-            {deleteLabel}
-          </button>
+          {editing ? (
+            <input
+              autoFocus
+              value={draft}
+              aria-label={theme ? theme.name : noneLabel}
+              onChange={(event) => setDraft(event.target.value)}
+              onBlur={() => (theme ? saveName(theme) : saveUnthemedName())}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+                if (event.key === "Escape") {
+                  cancelEdit.current = true;
+                  setDraft(theme ? theme.name : noneLabel);
+                  setEditingId(null);
+                }
+              }}
+              onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
+              className="w-40 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-sm text-zinc-800 outline-none"
+            />
+          ) : canRename ? (
+            <button
+              type="button"
+              className={`truncate text-sm ${receiving ? "text-zinc-900" : "text-zinc-700"}`}
+              onClick={() => {
+                cancelEdit.current = false;
+                setNotice(null);
+                setEditingId(theme ? theme.id : "none");
+                setDraft(theme ? theme.name : noneLabel);
+              }}
+            >
+              {theme ? theme.name : noneLabel}
+            </button>
+          ) : (
+            <span className={`truncate text-sm ${receiving ? "text-zinc-800" : "text-zinc-500"}`}>{label}</span>
+          )}
+          <span className="text-xs text-zinc-400">{countLabel(count)}</span>
+          {showDelete ? (
+            <button
+              type="button"
+              className="text-xs text-zinc-400 hover:text-zinc-700"
+              onClick={() => {
+                if (theme) onDeleteTheme?.(theme.id);
+                else dismissUnthemedHeader();
+              }}
+            >
+              {deleteLabel}
+            </button>
+          ) : null}
+        </div>
+        {!theme && notice ? (
+          <p role="status" className="pb-1 pl-10 text-xs text-zinc-500">{notice}</p>
         ) : null}
       </div>
     );
@@ -601,7 +680,9 @@ export function SelectionArrangeList({
       );
     });
 
-  const showBands = themes.length > 0;
+  const unthemedCount = groups.find((group) => group.themeId == null)?.ids.length ?? 0;
+  const showUnthemed = showUnthemedBand(themes.length, unthemedCount, unthemedHidden, unthemedPinned);
+  const showBands = themes.length > 0 || showUnthemed;
 
   return (
     <div>
@@ -609,6 +690,7 @@ export function SelectionArrangeList({
         <div ref={lineRef} className="pointer-events-none absolute left-0 right-0 top-0 z-10 h-px bg-zinc-900 opacity-0" />
         {showBands ? (
           groups.map((band) => {
+            if (band.themeId == null && !showUnthemed) return null;
             const key = band.themeId ?? "none";
             const theme = band.themeId ? themeById.get(band.themeId) ?? null : null;
             const open = !collapsed.has(key);
@@ -649,10 +731,6 @@ export function SelectionArrangeList({
       </div>
     </div>
   );
-}
-
-function labelText(value: ReactNode): string {
-  return typeof value === "string" ? value : "";
 }
 
 function DragCluster({

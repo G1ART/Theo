@@ -10,7 +10,7 @@ import {
   selectionAppendAllowed,
   type SelectionAppendAccess,
 } from "@/lib/shortlists/appendArtworks";
-import { themePositionsFromGroups, type Group } from "@/lib/shortlists/arrange";
+import { arrangementThemePayload, type Group } from "@/lib/shortlists/arrange";
 
 export type ShortlistRow = {
   id: string;
@@ -24,6 +24,10 @@ export type ShortlistRow = {
   created_at: string;
   updated_at: string;
   item_count?: number;
+  /** Selection has used a theme, so the unthemed header can outlive the last theme. */
+  unthemed_pinned?: boolean;
+  /** Empty unthemed header stays off until works sit outside every theme. */
+  unthemed_hidden?: boolean;
 };
 
 export type ShortlistItemRow = {
@@ -764,6 +768,7 @@ export async function saveShortlistArrangement(
   shortlistId: string,
   groups: readonly Group[],
   themeIds: readonly string[],
+  options?: { hideUnthemed?: boolean; pinUnthemed?: boolean },
 ): Promise<{ error: unknown }> {
   const items: { id: string; position: number; theme_id: string | null }[] = [];
   let position = 0;
@@ -773,7 +778,7 @@ export async function saveShortlistArrangement(
       position += 1;
     }
   }
-  const themePositions = themePositionsFromGroups(groups, themeIds);
+  const themePositions = arrangementThemePayload(groups, themeIds, options);
   const { error } = await supabase.rpc("save_shortlist_arrangement", {
     p_shortlist_id: shortlistId,
     p_items: items,

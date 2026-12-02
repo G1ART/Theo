@@ -442,3 +442,102 @@ export function sameIds(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((id, index) => id === b[index]);
 }
+
+/** Trimmed theme title, capped at the column limit. Blank is empty. */
+export function canonicalThemeName(name: string): string {
+  return name.trim().slice(0, 80);
+}
+
+/** Whether a typed title can become a theme in this selection. */
+export function themeNameDecision(name: string, names: readonly string[]): "empty" | "duplicate" | "ok" {
+  const trimmed = canonicalThemeName(name);
+  if (!trimmed) return "empty";
+  if (names.some((existing) => canonicalThemeName(existing) === trimmed)) return "duplicate";
+  return "ok";
+}
+
+/**
+ * Turn the unthemed band into a real theme in the same slot.
+ * Works keep their order. An empty unthemed band stays after it so the
+ * new theme remains above the themes that used to sit below that band.
+ */
+export function promoteUnthemed(
+  groups: readonly Group[],
+  names: readonly string[],
+  name: string,
+  newId: string,
+): { ok: true; name: string; groups: Group[] } | { ok: false; reason: "empty" | "duplicate" } {
+  const decision = themeNameDecision(name, names);
+  if (decision !== "ok") return { ok: false, reason: decision };
+  const trimmed = canonicalThemeName(name);
+  const next: Group[] = [];
+  let replaced = false;
+  for (const group of groups) {
+    if (!replaced && group.themeId == null) {
+      next.push({ themeId: newId, ids: [...group.ids] });
+      next.push({ themeId: null, ids: [] });
+      replaced = true;
+      continue;
+    }
+    next.push({ themeId: group.themeId, ids: [...group.ids] });
+  }
+  if (!replaced) {
+    next.unshift({ themeId: null, ids: [] });
+    next.unshift({ themeId: newId, ids: [] });
+  }
+  return { ok: true, name: trimmed, groups: next };
+}
+
+/**
+ * Hide the unthemed header. Works stay in their bands.
+ * Refused while some other theme exists and this band still has works —
+ * those works would have nowhere to show.
+ * `pinned` stays true when other themes remain, and becomes false when
+ * this band was the only one, so the list goes flat without deleting works.
+ */
+export function dismissUnthemed(
+  groups: readonly Group[],
+): { ok: true; hidden: true; pinned: boolean; groups: Group[] } | { ok: false; reason: "occupied" } {
+  const named = groups.some((group) => group.themeId != null);
+  const unthemed = groups.find((group) => group.themeId == null);
+  if (named && (unthemed?.ids.length ?? 0) > 0) return { ok: false, reason: "occupied" };
+  return {
+    ok: true,
+    hidden: true,
+    pinned: named,
+    groups: groups.map((group) => ({ themeId: group.themeId, ids: [...group.ids] })),
+  };
+}
+
+/**
+ * Whether the unthemed header is on screen.
+ * A selection that has never used a theme stays a flat list.
+ * After a theme has been used, the header stays until it is dismissed,
+ * including when it is the only band left. An empty band can stay hidden.
+ * Works that sit outside every named theme bring the header back.
+ */
+export function showUnthemedBand(
+  namedThemeCount: number,
+  unthemedCount: number,
+  hidden: boolean,
+  pinned: boolean,
+): boolean {
+  if (namedThemeCount === 0 && !pinned) return false;
+  if (unthemedCount > 0 && (namedThemeCount > 0 || pinned)) return true;
+  if (namedThemeCount > 0 && !hidden) return true;
+  return false;
+}
+
+/** Theme positions, plus the hide/pin marker the arrangement save understands. */
+export function arrangementThemePayload(
+  groups: readonly Group[],
+  extraThemeIds: readonly string[] = [],
+  options?: { hideUnthemed?: boolean; pinUnthemed?: boolean },
+): ({ id: string; position: number } | { unthemed_hidden?: boolean; unthemed_pinned?: boolean })[] {
+  const positions = themePositionsFromGroups(groups, extraThemeIds);
+  if (!options || (options.hideUnthemed == null && options.pinUnthemed == null)) return positions;
+  const marker: { unthemed_hidden?: boolean; unthemed_pinned?: boolean } = {};
+  if (options.hideUnthemed != null) marker.unthemed_hidden = options.hideUnthemed;
+  if (options.pinUnthemed != null) marker.unthemed_pinned = options.pinUnthemed;
+  return [...positions, marker];
+}

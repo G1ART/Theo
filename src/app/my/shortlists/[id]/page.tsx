@@ -50,10 +50,12 @@ import { SelectionAddWorks } from "@/components/board/SelectionAddWorks";
 import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
 import { selectionAppendAllowed } from "@/lib/shortlists/appendArtworks";
 import {
+  dismissUnthemed,
   orderBandsLike,
   orderSelectionItems,
   placeArtworks,
   positionForNewTheme,
+  promoteUnthemed,
   themePositionsFromGroups,
   visualGroups,
   type Group,
@@ -250,8 +252,16 @@ function ShortlistDetailContent() {
     if (error) {
       setThemes((prev) => prev.filter((theme) => theme.id !== themeId));
       setArrangeError(true);
+      return;
     }
-  }, [canArrange, id, t, themes]);
+    if (!shortlist?.unthemed_pinned) {
+      setShortlist((prev) => (prev ? { ...prev, unthemed_pinned: true } : prev));
+      const groups = screenGroups(items, [...themes, optimistic]);
+      const themeIds = [...themes.map((theme) => theme.id), themeId];
+      const pinned = await saveShortlistArrangement(id, groups, themeIds, { pinUnthemed: true });
+      if (pinned.error) setArrangeError(true);
+    }
+  }, [canArrange, id, items, shortlist?.unthemed_pinned, t, themes]);
 
   const renameTheme = useCallback(async (themeId: string, name: string) => {
     const trimmed = name.trim().slice(0, 80);
@@ -262,10 +272,91 @@ function ShortlistDetailContent() {
   }, []);
 
   const deleteTheme = useCallback(async (themeId: string) => {
+    const wasLast = themes.length === 1 && themes[0]?.id === themeId;
+    const orderedIds = wasLast ? screenGroups(items, themes).flatMap((group) => group.ids) : null;
+    const previous = themes;
     setThemes((prev) => prev.filter((theme) => theme.id !== themeId));
+    if (wasLast) setShortlist((prev) => (prev ? { ...prev, unthemed_pinned: true } : prev));
     const { error } = await deleteShortlistTheme(themeId);
-    if (error) setArrangeError(true);
-  }, []);
+    if (error) {
+      setThemes(previous);
+      setArrangeError(true);
+      return;
+    }
+    if (!wasLast || !orderedIds || !id) return;
+    const flat: Group[] = [{ themeId: null, ids: orderedIds }];
+    setItems((prev) => applyItemGroups(prev, flat));
+    const pinned = await saveShortlistArrangement(id, flat, [], { pinUnthemed: true });
+    if (pinned.error) setArrangeError(true);
+  }, [id, items, themes]);
+
+  const renameUnthemed = useCallback(async (name: string) => {
+    if (!id || !canArrange) return;
+    const themeId = crypto.randomUUID();
+    const current = screenGroups(items, themes);
+    const promoted = promoteUnthemed(current, themes.map((theme) => theme.name), name, themeId);
+    if (!promoted.ok) return;
+    const positions = themePositionsFromGroups(promoted.groups, [...themes.map((theme) => theme.id), themeId]);
+    const position = positions.find((row) => row.id === themeId)?.position ?? positionForNewTheme(themes.map((theme) => theme.position));
+    const previousItems = items;
+    const previousThemes = themes;
+    const previousHidden = Boolean(shortlist?.unthemed_hidden);
+    const previousPinned = Boolean(shortlist?.unthemed_pinned);
+    const optimistic: ShortlistThemeRow = {
+      id: themeId,
+      shortlist_id: id,
+      name: promoted.name,
+      position,
+      created_at: new Date().toISOString(),
+    };
+    setThemes(positions.flatMap(({ id: themeRowId, position: themePosition }) => {
+      if (themeRowId === themeId) return [{ ...optimistic, position: themePosition }];
+      const theme = previousThemes.find((row) => row.id === themeRowId);
+      return theme ? [{ ...theme, position: themePosition }] : [];
+    }));
+    setItems(applyItemGroups(previousItems, promoted.groups));
+    setShortlist((prev) => (prev ? { ...prev, unthemed_hidden: true, unthemed_pinned: true } : prev));
+    const created = await createShortlistTheme(id, { id: themeId, name: promoted.name, position });
+    if (created.error) {
+      setThemes(previousThemes);
+      setItems(previousItems);
+      setShortlist((prev) => (prev ? { ...prev, unthemed_hidden: previousHidden, unthemed_pinned: previousPinned } : prev));
+      setArrangeError(true);
+      return;
+    }
+    const themeIds = promoted.groups.flatMap((group) => (group.themeId ? [group.themeId] : []));
+    const saved = await saveShortlistArrangement(id, promoted.groups, themeIds, { hideUnthemed: true, pinUnthemed: true });
+    if (saved.error) {
+      await deleteShortlistTheme(themeId);
+      setThemes(previousThemes);
+      setItems(previousItems);
+      setShortlist((prev) => (prev ? { ...prev, unthemed_hidden: previousHidden, unthemed_pinned: previousPinned } : prev));
+      setArrangeError(true);
+      return;
+    }
+    setArrangeError(false);
+  }, [canArrange, id, items, shortlist?.unthemed_hidden, shortlist?.unthemed_pinned, themes]);
+
+  const dismissUnthemedHeader = useCallback(async () => {
+    if (!id || !canArrange) return;
+    const current = screenGroups(items, themes);
+    const verdict = dismissUnthemed(current);
+    if (!verdict.ok) return;
+    const previousHidden = Boolean(shortlist?.unthemed_hidden);
+    const previousPinned = Boolean(shortlist?.unthemed_pinned);
+    setShortlist((prev) => (prev ? { ...prev, unthemed_hidden: true, unthemed_pinned: verdict.pinned } : prev));
+    const themeIds = verdict.groups.flatMap((group) => (group.themeId ? [group.themeId] : []));
+    const saved = await saveShortlistArrangement(id, verdict.groups, themeIds, {
+      hideUnthemed: true,
+      pinUnthemed: verdict.pinned,
+    });
+    if (saved.error) {
+      setShortlist((prev) => (prev ? { ...prev, unthemed_hidden: previousHidden, unthemed_pinned: previousPinned } : prev));
+      setArrangeError(true);
+      return;
+    }
+    setArrangeError(false);
+  }, [canArrange, id, items, shortlist?.unthemed_hidden, shortlist?.unthemed_pinned, themes]);
 
   const persistArtworks = useCallback((artworkGroups: Group[], themeIds: string[]) => {
     const artworkItemIds = new Set(items.flatMap((item) => (item.artwork_id ? [item.id] : [])));
@@ -432,6 +523,8 @@ function ShortlistDetailContent() {
         shortlistId={id}
         canEdit={canArrange}
         themes={themes.map((theme) => ({ id: theme.id, name: theme.name, position: theme.position }))}
+        unthemedHidden={Boolean(shortlist.unthemed_hidden)}
+        unthemedPinned={Boolean(shortlist.unthemed_pinned) || themes.length > 0}
         onPersist={persistArtworks}
         items={items.map((item) => ({
           itemId: item.id,
@@ -553,6 +646,11 @@ function ShortlistDetailContent() {
             canEdit={canArrange}
             countLabel={(count) => t("boards.theme.count").replace("{n}", String(count))}
             noneLabel={t("boards.theme.none")}
+            unthemedHidden={Boolean(shortlist.unthemed_hidden)}
+            unthemedPinned={Boolean(shortlist.unthemed_pinned) || themes.length > 0}
+            freshThemeName={t("boards.theme.newName")}
+            duplicateLabel={t("boards.theme.duplicate")}
+            unthemedBlockedLabel={t("boards.theme.unthemedDeleteBlocked")}
             deleteLabel={t("boards.theme.delete")}
             collapseLabel={t("boards.theme.collapse")}
             expandLabel={t("boards.theme.expand")}
@@ -561,6 +659,8 @@ function ShortlistDetailContent() {
             onArrange={(groups, themeIds) => { void persistArrangement(groups, themeIds); }}
             onRenameTheme={canArrange ? (themeId, name) => { void renameTheme(themeId, name); } : undefined}
             onDeleteTheme={canArrange ? (themeId) => { void deleteTheme(themeId); } : undefined}
+            onRenameUnthemed={canArrange ? (name) => { void renameUnthemed(name); } : undefined}
+            onDismissUnthemed={canArrange ? () => { void dismissUnthemedHeader(); } : undefined}
             renderTitle={(row) => {
               const item = items.find((entry) => entry.id === row.id);
               if (!item) return row.title;
@@ -645,6 +745,23 @@ function itemTitle(
   }
   if (item.artwork_id) return translate("boards.unavailableWork");
   return "—";
+}
+
+function screenGroups(items: readonly ShortlistItemRow[], themes: readonly ShortlistThemeRow[]): Group[] {
+  const ordered = orderSelectionItems(
+    items.map((item) => ({
+      ...item,
+      themeId: item.theme_id ?? null,
+      createdAt: item.created_at,
+    })),
+    themes,
+  );
+  return visualGroups(
+    ordered.map((item) => ({ id: item.id, themeId: item.themeId ?? null })),
+    [...themes]
+      .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+      .map((theme) => ({ id: theme.id, position: theme.position })),
+  );
 }
 
 function applyItemGroups(items: ShortlistItemRow[], groups: readonly Group[]): ShortlistItemRow[] {
