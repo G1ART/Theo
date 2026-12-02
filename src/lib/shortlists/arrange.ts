@@ -30,7 +30,7 @@ export function selectionRowFacts(parts: {
 export const UNTHEMED_RANK = -1;
 
 export type PdfSection = {
-  /** Printed on its own divider page. Null is the unthemed band — no title. */
+  /** Footer label when theme names are printed. Null is the unthemed band. */
   title: string | null;
   ids: string[];
 };
@@ -339,9 +339,10 @@ export function sortWithinThemes<T extends ThemedWork>(
 }
 
 /**
- * PDF bands. A theme above the unthemed rank prints before those works.
+ * PDF bands. A theme above the unthemed rank comes before those works.
  * Otherwise unthemed works stay first. Empty themes are omitted.
  * Unthemed works contribute no title. Order inside a band follows `order`.
+ * A title is only a footer label. It does not add a page.
  */
 export function pdfSections(
   order: readonly string[],
@@ -383,17 +384,27 @@ export function pdfSections(
   return sections;
 }
 
+/** One page per work. Theme names do not add a page. */
 export function pdfPageCount(sections: readonly PdfSection[]): number {
-  return sections.reduce((sum, section) => sum + section.ids.length + (section.title ? 1 : 0), 0);
+  return sections.reduce((sum, section) => sum + section.ids.length, 0);
 }
 
-/** The title that opens a divider before this work, or null to stay on the same page run. */
-export function sectionBreaks(sections: readonly PdfSection[]): Map<string, string | null> {
+/**
+ * Footer label for one work. Off, blank, and unthemed bands print nothing.
+ * A stored theme name is unchanged; this only decides what this PDF prints.
+ */
+export function printedThemeName(showThemes: boolean, title: string | null | undefined): string | null {
+  if (showThemes !== true) return null;
+  const clean = (title ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return clean.length > 0 ? clean : null;
+}
+
+/** Theme name for every work in a band, including works after the first. */
+export function themeLabels(sections: readonly PdfSection[]): Map<string, string | null> {
   const map = new Map<string, string | null>();
   for (const section of sections) {
-    section.ids.forEach((id, index) => {
-      map.set(id, index === 0 ? section.title : null);
-    });
+    const title = printedThemeName(true, section.title);
+    for (const id of section.ids) map.set(id, title);
   }
   return map;
 }

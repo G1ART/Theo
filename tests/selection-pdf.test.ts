@@ -16,6 +16,8 @@ const root = process.cwd();
   assert.equal(messages.ko["boards.pdf.open"], "셀렉션 PDF");
   assert.equal(messages.ko["boards.pdf.title"], "셀렉션 PDF");
   assert.equal(messages.ko["boards.pdf.issuePrice"], "이번 셀렉션의 USD 가격");
+  assert.equal(messages.ko["boards.pdf.themes"], "테마 표시");
+  assert.equal(messages.en["boards.pdf.themes"], "Show themes");
   assert.equal(messages.en["boards.pdf.open"], "Export selection");
   assert.equal(messages.en["boards.pdf.title"], "Selection PDF");
   assert.equal(/artwork pdf/i.test(messages.en["boards.pdf.open"]), false);
@@ -83,6 +85,13 @@ const root = process.cwd();
   }
   assert.equal(geometry.pageLabel(1, 3), "01 / 03");
   assert.equal(geometry.pageLabel(61, 61), "61 / 61");
+  assert.equal(geometry.THEME_LINE_SIZE, 8);
+  assert.equal(geometry.THEME_LINE_FROM_BOTTOM_MM, 24.5);
+  assert.ok(geometry.THEME_LINE_FROM_BOTTOM_MM > geometry.FOOTER_RULE_FROM_BOTTOM_MM + 1.5);
+  assert.ok(
+    geometry.THEME_LINE_FROM_BOTTOM_MM + (geometry.THEME_LINE_SIZE * 25.4) / 72
+      < geometry.FX_LINE2_FROM_BOTTOM_MM - 1,
+  );
 
   const day = money.issueDay(new Date("2026-12-01T15:00:00Z"), "Asia/Seoul");
   assert.equal(day, "2026-12-02");
@@ -605,6 +614,18 @@ const root = process.cwd();
   assert.ok(routeSrc.includes("{ transform }"));
   assert.ok(routeSrc.includes("printPlacementEnlarge"));
   assert.equal(routeSrc.includes("subset: true"), false);
+  assert.ok(routeSrc.includes("themeLabels"));
+  assert.ok(routeSrc.includes("printedThemeName"));
+  assert.ok(routeSrc.includes("body.showThemes === true"));
+  assert.equal(routeSrc.includes("sectionBreak"), false);
+  const renderSrc = readFileSync(path.join(root, "src/lib/selectionPdf/render.ts"), "utf8");
+  assert.equal(renderSrc.includes("drawSectionDivider"), false);
+  assert.equal(renderSrc.includes('kind: "divider"'), false);
+  assert.ok(renderSrc.includes("subset: false"));
+  assert.equal(renderSrc.includes("subset: true"), false);
+  assert.ok(panelSrc.includes("const [showThemes, setShowThemes] = useState(false)"));
+  assert.ok(panelSrc.includes('t("boards.pdf.themes")'));
+  assert.ok(panelSrc.includes("showThemes,"));
 
   const solid = async (width: number, height: number, color: { r: number; g: number; b: number }) =>
     new Uint8Array(await sharp({
@@ -769,8 +790,17 @@ const root = process.cwd();
   assert.equal(imageTargets.printPlacementEnlarge(false, small.width, small.height, "a4"), false);
   assert.equal(imageTargets.printPlacementEnlarge(true, small.width, small.height, "a4"), true);
 
-  const themedPdf = await render.renderSelectionPdf({
-    paper: "a4",
+  const themeTitles = ["앞 작품", "뒤 작품", "같은 테마", "긴 테마", "빈 칸"];
+  const longTheme = "힣".repeat(80);
+  const themeCases = [
+    { id: "plain", title: "앞 작품", year: "1995", on: null as string | null, fx: false },
+    { id: "painted", title: "뒤 작품", year: "2022", on: "회화", fx: true },
+    { id: "same", title: "같은 테마", year: "2010", on: "회화", fx: false },
+    { id: "long", title: "긴 테마", year: "2001", on: longTheme, fx: false },
+    { id: "blank", title: "빈 칸", year: "2000", on: "   ", fx: false },
+  ];
+  const themeInput = (show: boolean) => ({
+    paper: "a4" as const,
     selectionKo: "현혜명 셀렉션",
     selectionEn: "Selected Works",
     issuerKo: "지원닷아트",
@@ -779,72 +809,129 @@ const root = process.cwd();
     regularFont: regular,
     mediumFont: medium,
     logoPng: logo,
-    works: [
-      {
-        id: "plain",
-        title: "앞 작품",
-        yearLabel: "1995",
-        artist: "현혜명 / Hei Myung Hyun",
-        medium: "캔버스에 아크릴 / Acrylic on canvas",
-        dimensions: "30 × 30 cm",
-        priceText: null,
-        fxLine1: null,
-        fxLine2: null,
-        image: { bytes: images[0] },
-        enlarge: false,
-        artworkHref: null,
-        sectionBreak: null,
-      },
-      {
-        id: "painted",
-        title: "뒤 작품",
-        yearLabel: "2022",
-        artist: "현혜명 / Hei Myung Hyun",
-        medium: "캔버스에 아크릴 / Acrylic on canvas",
-        dimensions: "40 × 40 cm",
-        priceText: null,
-        fxLine1: null,
-        fxLine2: null,
-        image: { bytes: images[0] },
-        enlarge: false,
-        artworkHref: null,
-        sectionBreak: "회화",
-      },
-    ],
+    works: themeCases.map((work) => ({
+      id: work.id,
+      title: work.title,
+      yearLabel: work.year,
+      artist: "현혜명 / Hei Myung Hyun",
+      medium: "캔버스에 아크릴 / Acrylic on canvas",
+      dimensions: "30 × 30 cm",
+      priceText: null as string | null,
+      fxLine1: work.fx ? "환율 / FX 1,340.19 KRW/USD · ECB · 30일 평균 / 30-day average" : null,
+      fxLine2: work.fx ? "2026-11-01–2026-11-30 · 21일 / 21 days" : null,
+      image: { bytes: images[0] },
+      enlarge: false,
+      artworkHref: null,
+      themeName: show ? work.on : null,
+    })),
   });
-  const themedDoc = await pdfjs.getDocument({ data: themedPdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
-  assert.equal(themedDoc.numPages, 3);
-  assert.equal(themedPdf.pages.length, 2);
-  const themedOutline = await themedDoc.getOutline();
-  assert.deepEqual(themedOutline?.map((item) => item.title), ["앞 작품 · 1995", "회화", "뒤 작품 · 2022"]);
-  const readPage = async (pageNumber: number) => {
-    const themedPage = await themedDoc.getPage(pageNumber);
-    const content = await themedPage.getTextContent();
+  const offPdf = await render.renderSelectionPdf(themeInput(false));
+  const onPdf = await render.renderSelectionPdf(themeInput(true));
+  const onFontBytes = Uint8Array.from(onPdf.bytes);
+  const offDoc = await pdfjs.getDocument({ data: offPdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  const onDoc = await pdfjs.getDocument({ data: onPdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  assert.equal(offDoc.numPages, themeCases.length);
+  assert.equal(onDoc.numPages, themeCases.length);
+  assert.equal(offPdf.pages.length, themeCases.length);
+  assert.equal(onPdf.pages.length, themeCases.length);
+  const expectedOutline = themeCases.map((work) => `${work.title} · ${work.year}`);
+  assert.deepEqual((await offDoc.getOutline())?.map((item) => item.title), expectedOutline);
+  assert.deepEqual((await onDoc.getOutline())?.map((item) => item.title), expectedOutline);
+  const readLines = async (doc: typeof offDoc, pageNumber: number) => {
+    const page = await doc.getPage(pageNumber);
+    const content = await page.getTextContent();
     return content.items
-      .filter((item): item is typeof item & { str: string; transform: number[] } => "str" in item && item.str.length > 0)
+      .filter((item): item is typeof item & { str: string; transform: number[]; width: number } => "str" in item && item.str.length > 0)
       .map((item) => ({
         str: item.str,
         x: (item.transform[4] * 25.4) / 72,
         baseline: (item.transform[5] * 25.4) / 72,
         size: Math.hypot(item.transform[2], item.transform[3]) || Math.abs(item.transform[0]),
+        width: (item.width * 25.4) / 72,
+        fontName: "fontName" in item ? String(item.fontName) : "",
       }));
   };
-  const firstPageLines = await readPage(1);
-  assert.equal(firstPageLines.some((line) => line.str.includes("테마 없음")), false);
-  assert.equal(firstPageLines.some((line) => line.str === "회화"), false);
-  const firstTitle = firstPageLines.find((line) => line.str === "앞 작품");
+  const titlesOf = async (doc: typeof offDoc) => {
+    const found: string[] = [];
+    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+      const lines = await readLines(doc, pageNumber);
+      found.push(lines.find((line) => themeTitles.includes(line.str))?.str ?? "");
+    }
+    return found;
+  };
+  assert.deepEqual(await titlesOf(offDoc), themeTitles);
+  assert.deepEqual(await titlesOf(onDoc), themeTitles);
+  for (let pageNumber = 1; pageNumber <= offDoc.numPages; pageNumber += 1) {
+    const lines = await readLines(offDoc, pageNumber);
+    assert.equal(
+      lines.some((line) => Math.abs(line.baseline - geometry.THEME_LINE_FROM_BOTTOM_MM) < 0.2),
+      false,
+      `theme line on hidden page ${pageNumber}`,
+    );
+    assert.equal(lines.some((line) => line.str.includes("회화") || line.str.includes("힣") || line.str.includes("테마 없음")), false);
+  }
+  const atBaseline = (
+    lines: Awaited<ReturnType<typeof readLines>>,
+    baseline: number,
+  ) => lines.filter((line) => Math.abs(line.baseline - baseline) < 0.15).sort((a, b) => a.x - b.x);
+  const onPages = [];
+  for (let pageNumber = 1; pageNumber <= onDoc.numPages; pageNumber += 1) {
+    onPages.push(await readLines(onDoc, pageNumber));
+  }
+  assert.equal(atBaseline(onPages[0], geometry.THEME_LINE_FROM_BOTTOM_MM).length, 0);
+  assert.equal(onPages[0].some((line) => line.str.includes("회화") || line.str.includes("힣")), false);
+  const firstTitle = onPages[0].find((line) => line.str === "앞 작품");
   assert.ok(firstTitle);
   assert.ok(Math.abs(firstTitle.baseline - 76) < 0.05);
-  const dividerLines = await readPage(2);
-  const dividerTitle = dividerLines.find((line) => line.str === "회화");
-  assert.ok(dividerTitle);
-  assert.ok(Math.abs(dividerTitle.x - 21) < 0.05);
-  assert.ok(Math.abs(dividerTitle.size - 18) < 0.05);
-  assert.equal(dividerLines.some((line) => line.str.includes("테마 없음")), false);
-  assert.equal(dividerLines.some((line) => line.str === "뒤 작품"), false);
-  const thirdTitle = (await readPage(3)).find((line) => line.str === "뒤 작품");
-  assert.ok(thirdTitle);
-  assert.ok(Math.abs(thirdTitle.baseline - 76) < 0.05);
+  const painted = atBaseline(onPages[1], geometry.THEME_LINE_FROM_BOTTOM_MM);
+  assert.equal(painted.map((line) => line.str).join(""), "회화");
+  assert.equal(onPages[1].filter((line) => line.str === "회화").length, 1);
+  assert.ok(Math.abs(painted[0].x - 21) < 0.05);
+  assert.ok(Math.abs(painted[0].size - geometry.THEME_LINE_SIZE) < 0.05);
+  const paintedTitle = onPages[1].find((line) => line.str === "뒤 작품");
+  assert.ok(paintedTitle);
+  assert.ok(Math.abs(paintedTitle.baseline - 76) < 0.05);
+  const fx = onPages[1].find((line) => line.str.includes("days"));
+  assert.ok(fx);
+  assert.ok(Math.abs(fx.baseline - geometry.FX_LINE2_FROM_BOTTOM_MM) < 0.05);
+  assert.ok(fx.baseline - painted[0].baseline > 4);
+  const brand = onPages[1].find((line) => line.str.includes("테오 셀렉션"));
+  assert.ok(brand);
+  assert.ok(Math.abs(brand.baseline - geometry.FOOTER_BRAND_FROM_BOTTOM_MM) < 0.05);
+  assert.ok(painted[0].baseline - brand.baseline > 8);
+  assert.ok(onPages[1].some((line) => Math.abs(line.baseline - geometry.PAGE_NUM_FROM_BOTTOM_MM) < 0.05));
+  assert.equal(onPages[1].some((line) => line.str.includes("테마 없음")), false);
+  const artistLine = onPages[1].find((line) => line.str === "현혜명 / Hei Myung Hyun");
+  const titleLine = onPages[1].find((line) => line.str === "뒤 작품");
+  const urlChar = onPages[1].find((line) => line.str === "w" && Math.abs(line.baseline - geometry.FOOTER_URL_FROM_BOTTOM_MM) < 0.2);
+  assert.ok(artistLine && titleLine && urlChar);
+  assert.equal(painted[0].fontName, artistLine.fontName);
+  assert.equal(painted[0].fontName, urlChar.fontName);
+  assert.notEqual(painted[0].fontName, titleLine.fontName);
+  const sameTheme = atBaseline(onPages[2], geometry.THEME_LINE_FROM_BOTTOM_MM);
+  assert.equal(sameTheme.map((line) => line.str).join(""), "회화");
+  assert.ok(onPages[2].some((line) => line.str === "같은 테마"));
+  const longLine = atBaseline(onPages[3], geometry.THEME_LINE_FROM_BOTTOM_MM);
+  const longText = longLine.map((line) => line.str).join("");
+  assert.ok(longText.startsWith("힣"));
+  assert.ok(longText.endsWith("…"));
+  assert.ok(longText.length < longTheme.length);
+  assert.equal(longText.includes(longTheme), false);
+  assert.ok(Math.abs(longLine[0].x - 21) < 0.05);
+  assert.ok(longLine[0].width > 10);
+  const longRight = Math.max(...longLine.map((line) => line.x + line.width));
+  assert.ok(longRight <= 210 - 21 + 0.4, `theme ran to ${longRight}`);
+  assert.equal(onPages[3].some((line) => line.str.includes("회화")), false);
+  assert.equal(atBaseline(onPages[4], geometry.THEME_LINE_FROM_BOTTOM_MM).length, 0);
+  assert.ok(onPages[4].some((line) => line.str === "빈 칸"));
+  assert.equal(onPages[4].some((line) => line.str.includes("회화") || line.str.includes("힣")), false);
+  const pdfLib = await import("pdf-lib");
+  const loaded = await pdfLib.PDFDocument.load(onFontBytes);
+  const fullFonts = loaded.context.enumerateIndirectObjects().filter((entry) => {
+    const obj = entry[1];
+    return obj instanceof pdfLib.PDFRawStream && obj.contents.length > 500_000;
+  });
+  assert.ok(fullFonts.length >= 2, `embedded font streams ${fullFonts.length}`);
 
   console.log("selection-pdf: ok");
 })().catch((error) => {

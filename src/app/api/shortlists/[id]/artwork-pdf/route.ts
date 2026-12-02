@@ -29,7 +29,7 @@ import {
 } from "@/lib/selectionPdf/money";
 import { SELECTION_PDF_MAX_WORKS, printPlacementEnlarge } from "@/lib/selectionPdf/imageTargets";
 import { loadSelectionPrintImages } from "@/lib/selectionPdf/images";
-import { normalizePdfSections, sectionBreaks, type PdfSection } from "@/lib/shortlists/arrange";
+import { normalizePdfSections, printedThemeName, themeLabels, type PdfSection } from "@/lib/shortlists/arrange";
 import { resolveArtworkIds, revisionPayload } from "@/lib/selectionPdf/order";
 import { renderSelectionPdf, SelectionImageError, type SelectionPdfPageInput } from "@/lib/selectionPdf/render";
 import { readFile } from "fs/promises";
@@ -481,7 +481,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (chosenIds.length === 0) {
     return NextResponse.json({ ok: false, error: "empty" }, { status: 400 });
   }
-  const breaks = sections ? sectionBreaks(sections) : new Map<string, string | null>();
+  const labels = sections ? themeLabels(sections) : null;
+  const showThemes = body.showThemes === true;
   const chosen = chosenIds.map((artworkId) => works.find((work) => work.id === artworkId)!);
   const missing = chosen.filter((work) => !work.available || !work.imagePath);
   if (missing.length > 0) {
@@ -578,7 +579,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
               printPlacementEnlarge(enlarge.has(work.id), plate.width, plate.height, paper),
               plate.bytes,
             ),
-            sectionBreak: breaks.get(work.id) ?? null,
+            themeName: printedThemeName(showThemes, labels?.get(work.id)),
           };
         });
         const font = await assets();

@@ -104,6 +104,7 @@ export function SelectionPdfPanel({
   sortRef.current = sort;
   const [paper, setPaper] = useState<"a4" | "letter">("a4");
   const [includeKrw, setIncludeKrw] = useState(false);
+  const [showThemes, setShowThemes] = useState(false);
   const [selectionKo, setSelectionKo] = useState("");
   const [selectionEn, setSelectionEn] = useState("");
   const [issuerKo, setIssuerKo] = useState("");
@@ -290,6 +291,7 @@ export function SelectionPdfPanel({
         sections: sections.map((section) => ({ title: section.title, ids: section.ids })),
         paper,
         includeKrw,
+        showThemes,
         selectionTitleKo: selectionKo,
         selectionTitleEn: selectionEn,
         issuerNameKo: issuerKo,
@@ -453,6 +455,10 @@ export function SelectionPdfPanel({
                 <label className="flex items-center gap-1 text-xs text-zinc-600">
                   <input type="checkbox" checked={includeKrw} onChange={(event) => setIncludeKrw(event.target.checked)} />
                   {t("boards.pdf.krw")}
+                </label>
+                <label className="flex items-center gap-1 text-xs text-zinc-600">
+                  <input type="checkbox" checked={showThemes} onChange={(event) => setShowThemes(event.target.checked)} />
+                  {t("boards.pdf.themes")}
                 </label>
               </div>
               <div className="mb-3 grid gap-2 sm:grid-cols-2">

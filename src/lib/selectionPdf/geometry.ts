@@ -69,6 +69,9 @@ export const FOOTER_URL_FROM_BOTTOM_MM = 10.9;
 export const PAGE_NUM_FROM_BOTTOM_MM = 12.15;
 export const URL_TRACKING_PT = 0.12;
 export const PAGE_NUM_TRACKING_PT = 0.1;
+/** One 8 pt line above the footer rule, clear of the FX note and the page number. */
+export const THEME_LINE_SIZE = 8;
+export const THEME_LINE_FROM_BOTTOM_MM = 24.5;
 
 export const PRICE_FIELD_GAP_MM = 2.6;
 export const PRICE_FIELD_W_MM = 74;
