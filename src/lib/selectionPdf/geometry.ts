@@ -86,6 +86,27 @@ export const PPI_CAP_PT_PER_PX = 72 / 300;
 export const INK = { r: 41 / 255, g: 40 / 255, b: 36 / 255 };
 export const BODY = { r: 65 / 255, g: 64 / 255, b: 61 / 255 };
 export const MUTED = { r: 96 / 255, g: 93 / 255, b: 85 / 255 };
+
+/** Size-line label. The price label uses this same style. */
+export const captionLabelStyle = {
+  font: "regular" as const,
+  size: 8.65,
+  color: MUTED,
+};
+
+/** Size value, and the price amount. Medium is the same face, weight, and color. */
+export const captionValueStyle = {
+  font: "regular" as const,
+  size: 10.1,
+  color: BODY,
+};
+
+/** Material line. Same family, weight, and color as the size value. */
+export const mediumLineStyle = {
+  font: "regular" as const,
+  size: 10.05,
+  color: BODY,
+};
 export const HEADER_RULE = { r: 166 / 255, g: 160 / 255, b: 148 / 255 };
 export const HEADER_ACCENT = { r: 114 / 255, g: 106 / 255, b: 92 / 255 };
 export const FOOTER_RULE = { r: 187 / 255, g: 181 / 255, b: 172 / 255 };
@@ -277,4 +298,135 @@ export function wrapLines(text: string, maxWidth: number, widthOf: (value: strin
   }
   if (current) lines.push(current);
   return lines;
+}
+
+/**
+ * How many caption lines fit above the next printed row.
+ * Line 1 sits on `baselineMm`. Later lines step down by `stepMm`.
+ */
+export function captionLineBudget(input: {
+  baselineMm: number;
+  stepMm: number;
+  sizePt: number;
+  floorMm: number;
+  floorSizePt: number;
+}): number {
+  const mm = (pt: number) => pt / PT_PER_MM;
+  const inkBottom = (baseline: number, pt: number) => baseline - mm(pt) * 0.25;
+  const inkTop = (baseline: number, pt: number) => baseline + mm(pt) * 0.92;
+  let lines = 1;
+  for (let count = 2; count <= 8; count += 1) {
+    const baseline = input.baselineMm - (count - 1) * input.stepMm;
+    const gap = inkBottom(baseline, input.sizePt) - inkTop(input.floorMm, input.floorSizePt);
+    if (gap < 0.8) break;
+    lines = count;
+  }
+  return lines;
+}
+
+/** First line may be narrower than the lines under it. Null means it does not fit. */
+export function wrapBoxed(
+  text: string,
+  firstWidth: number,
+  nextWidth: number,
+  maxLines: number,
+  widthOf: (value: string) => number,
+): string[] | null {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  if (maxLines < 1 || !(firstWidth > 0) || !(nextWidth > 0)) return null;
+  if (widthOf(clean) <= firstWidth) return [clean];
+  const limit = (lineIndex: number) => (lineIndex === 0 ? firstWidth : nextWidth);
+  const lines: string[] = [];
+  let current = "";
+  const commit = (): boolean => {
+    if (!current) return true;
+    if (lines.length >= maxLines) return false;
+    lines.push(current);
+    current = "";
+    return true;
+  };
+  const placeWord = (word: string): boolean => {
+    const room = () => limit(lines.length);
+    if (!current) {
+      if (widthOf(word) <= room()) {
+        current = word;
+        return true;
+      }
+      let chunk = "";
+      for (const ch of word) {
+        if (widthOf(chunk + ch) <= room()) {
+          chunk += ch;
+          continue;
+        }
+        if (!chunk || lines.length + 1 >= maxLines) return false;
+        current = chunk;
+        if (!commit()) return false;
+        if (widthOf(ch) > room()) return false;
+        chunk = ch;
+      }
+      current = chunk;
+      return true;
+    }
+    if (widthOf(`${current} ${word}`) <= room()) {
+      current = `${current} ${word}`;
+      return true;
+    }
+    if (lines.length + 1 >= maxLines) return false;
+    if (!commit()) return false;
+    return placeWord(word);
+  };
+  for (const word of clean.split(" ")) {
+    if (!placeWord(word)) return null;
+  }
+  if (current && !commit()) return null;
+  return lines;
+}
+
+export function clipLine(text: string, maxWidth: number, widthOf: (value: string) => number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || !(maxWidth > 0)) return "";
+  if (widthOf(clean) <= maxWidth) return clean;
+  const mark = "…";
+  if (widthOf(mark) > maxWidth) return "";
+  let out = "";
+  for (const ch of clean) {
+    if (widthOf(`${out}${ch}${mark}`) > maxWidth) break;
+    out += ch;
+  }
+  return out ? `${out}${mark}` : "";
+}
+
+/**
+ * Keep the caption size when the text wraps inside the column.
+ * Otherwise set one line in that column, down to `minSize`, then clip.
+ */
+export function layoutCaptionValue(input: {
+  text: string;
+  firstWidth: number;
+  nextWidth: number;
+  maxLines: number;
+  widthAt: (value: string, size: number) => number;
+  size: number;
+  minSize: number;
+}): { lines: string[]; size: number } {
+  const clean = input.text.replace(/\s+/g, " ").trim();
+  if (!clean) return { lines: [], size: input.size };
+  const wrapped = wrapBoxed(
+    clean,
+    input.firstWidth,
+    input.nextWidth,
+    input.maxLines,
+    (value) => input.widthAt(value, input.size),
+  );
+  if (wrapped && wrapped.length > 0) return { lines: wrapped, size: input.size };
+  const min = Math.min(input.size, input.minSize);
+  let size = input.size;
+  while (size > min + 1e-6 && input.widthAt(clean, size) > input.firstWidth) {
+    const next = Math.round((size - 0.2) * 10) / 10;
+    size = next < min ? min : next;
+  }
+  if (input.widthAt(clean, size) <= input.firstWidth) return { lines: [clean], size };
+  const clipped = clipLine(clean, input.firstWidth, (value) => input.widthAt(value, min));
+  return { lines: clipped ? [clipped] : [], size: min };
 }

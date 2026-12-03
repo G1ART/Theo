@@ -78,7 +78,7 @@ export function fxNote(input: {
 }
 
 export type PrintedPrice = {
-  /** Null means an empty USD field, not a zero. */
+  /** Null leaves the price line blank. It is not a zero. */
   text: string | null;
   fx: FxNote | null;
 };

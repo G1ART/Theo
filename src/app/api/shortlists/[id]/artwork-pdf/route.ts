@@ -16,6 +16,7 @@ import {
 } from "@/lib/selectionPdf/assemble";
 import {
   artistLine,
+  footerPhrase,
   httpUrl,
   mediumLine,
   selectionPdfFilename,
@@ -595,6 +596,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           mediumFont: font.medium,
           logoPng: font.logo,
           language: body.locale === "en" ? "en" : "ko",
+          footerText: Object.prototype.hasOwnProperty.call(body, "footerText")
+            ? footerPhrase(asText(body.footerText) ?? "")
+            : undefined,
         });
         send({
           type: "pdf",

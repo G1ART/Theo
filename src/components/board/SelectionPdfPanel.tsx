@@ -9,7 +9,7 @@ import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { supabase } from "@/lib/supabase/client";
 import { SelectionArrangeList } from "@/components/board/SelectionArrangeList";
 import { SelectionSortControl } from "@/components/board/SelectionSortControl";
-import { selectionDisplayName } from "@/lib/selectionPdf/caption";
+import { pdfPrepLine, prepPriceText, SELECTION_FOOTER, selectionDisplayName } from "@/lib/selectionPdf/caption";
 import { SELECTION_SCREEN_VARIANT } from "@/lib/selectionPdf/imageTargets";
 import {
   sortKeyOf,
@@ -82,6 +82,8 @@ type CaptionDraft = {
   dimensions: string;
 };
 
+const PREP_META = "text-xs text-zinc-500";
+
 const SORTS: SortKey[] = [
   "selection",
   "yearAsc",
@@ -130,6 +132,7 @@ export function SelectionPdfPanel({
   const [selectionEn, setSelectionEn] = useState("");
   const [issuerKo, setIssuerKo] = useState("");
   const [issuerEn, setIssuerEn] = useState("");
+  const [footerText, setFooterText] = useState(SELECTION_FOOTER);
   const [captions, setCaptions] = useState<Record<string, CaptionDraft>>({});
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [enlarge, setEnlarge] = useState<Set<string>>(new Set());
@@ -324,6 +327,7 @@ export function SelectionPdfPanel({
         selectionTitleEn: selectionEn,
         issuerNameKo: issuerKo,
         issuerNameEn: issuerEn,
+        footerText,
         captions: captionBody,
         issuePrices,
         enlargeIds: [...enlarge],
@@ -502,6 +506,9 @@ export function SelectionPdfPanel({
                 <Field label={t("boards.pdf.selectionEn")} value={selectionEn} onChange={setSelectionEn} />
                 <Field label={t("boards.pdf.issuerKo")} value={issuerKo} onChange={setIssuerKo} />
                 <Field label={t("boards.pdf.issuerEn")} value={issuerEn} onChange={setIssuerEn} />
+                <div className="sm:col-span-2">
+                  <Field label={t("boards.pdf.footer")} value={footerText} onChange={setFooterText} />
+                </div>
               </div>
               <div className="mb-3">
                 <SelectionArrangeList
@@ -587,21 +594,25 @@ export function SelectionPdfPanel({
                     const work = byId.get(row.id);
                     if (!work) return null;
                     const note = pageNotes.find((page) => page.id === row.id);
+                    const draft = captions[row.id];
                     return (
                       <>
-                        <p className="text-xs text-zinc-500">
-                          {work.yearLabel || t("boards.pdf.yearUnknown")}
-                          {work.dimensions ? ` · ${work.dimensions}` : work.dimensionUnclear ? ` · ${t("boards.pdf.dimUnclear")}` : ""}
+                        <p className={PREP_META}>
+                          {pdfPrepLine({
+                            year: work.yearLabel || t("boards.pdf.yearUnknown"),
+                            size: prepSize(work, draft, t("boards.pdf.dimUnclear")),
+                            medium: prepMedium(work, draft, locale),
+                            price: prepPriceText({
+                              shareable: work.shareable,
+                              publicAmount: work.publicAmount,
+                              typed: prices[row.id],
+                              canType: work.canSetIssuePrice,
+                            }),
+                          })}
                         </p>
                         {!work.available || !work.hasImage ? <p className="text-xs text-red-600">{t("boards.pdf.unavailable")}</p> : null}
                         {work.mediumWarning === "conflict" ? <p className="text-xs text-amber-700">{t("boards.pdf.conflict")}</p> : null}
-                        {work.shareable === "usd" || work.shareable === "krw" ? (
-                          <p className="text-xs text-zinc-500">
-                            {(work.shareable === "usd" ? t("boards.pdf.publicUsd") : t("boards.pdf.publicKrw")).replace("{amount}", String(work.publicAmount ?? ""))}
-                          </p>
-                        ) : (
-                          <p className="text-xs text-zinc-400">{work.shareable === "blank" ? t("boards.pdf.noPrice") : t("boards.pdf.gated")}</p>
-                        )}
+                        {work.shareable === "unsupported" ? <p className="text-xs text-zinc-400">{t("boards.pdf.gated")}</p> : null}
                         {note?.tooTight ? <p className="text-xs text-amber-700">{t("boards.pdf.longCaption")}</p> : null}
                         {note?.suggestEnlarge ? (
                           <label
@@ -634,7 +645,12 @@ export function SelectionPdfPanel({
                             <Field label={t("boards.pdf.mediumEn")} value={captions[row.id]?.mediumEn ?? work.mediumEn} onChange={(value) => setCaption(setCaptions, row.id, work, "mediumEn", value)} />
                             <Field label={t("boards.pdf.dimensions")} value={captions[row.id]?.dimensions ?? work.dimensions} onChange={(value) => setCaption(setCaptions, row.id, work, "dimensions", value)} />
                             {work.canSetIssuePrice && work.shareable !== "usd" && work.shareable !== "krw" ? (
-                              <Field label={t("boards.pdf.issuePrice")} value={prices[row.id] ?? ""} onChange={(value) => setPrices((prev) => ({ ...prev, [row.id]: value }))} />
+                              <Field
+                                label={t("boards.pdf.issuePrice")}
+                                value={prices[row.id] ?? ""}
+                                onChange={(value) => setPrices((prev) => ({ ...prev, [row.id]: value }))}
+                                inputClassName={`mt-0.5 w-full rounded border border-zinc-300 px-2 py-1 ${PREP_META}`}
+                              />
                             ) : null}
                           </div>
                         ) : (
@@ -721,13 +737,39 @@ function savedArtworkState(
   };
 }
 
-function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+function Field({
+  label,
+  value,
+  onChange,
+  inputClassName,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  inputClassName?: string;
+}) {
   return (
     <label className="block text-xs text-zinc-500">
       {label}
-      <input value={value} onChange={(event) => onChange(event.target.value)} className="mt-0.5 w-full rounded border border-zinc-300 px-2 py-1 text-sm text-zinc-900" />
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className={inputClassName ?? "mt-0.5 w-full rounded border border-zinc-300 px-2 py-1 text-sm text-zinc-900"}
+      />
     </label>
   );
+}
+
+function prepSize(work: PlanWork, draft: CaptionDraft | undefined, unclear: string): string {
+  const size = (draft?.dimensions ?? work.dimensions).trim() || work.dimensions.trim();
+  if (size) return size;
+  return work.dimensionUnclear ? unclear : "";
+}
+
+function prepMedium(work: PlanWork, draft: CaptionDraft | undefined, locale: "en" | "ko"): string {
+  const ko = (draft?.mediumKo ?? work.mediumKo).trim();
+  const en = (draft?.mediumEn ?? work.mediumEn).trim();
+  return locale === "en" ? en || ko : ko || en;
 }
 
 function setCaption(

@@ -14,6 +14,7 @@ import {
   PRICE_LABEL,
   THEO_HOME,
   YEAR_LABEL,
+  footerPhrase,
   selectionDisplayName,
 } from "./caption";
 import {
@@ -44,18 +45,19 @@ import {
   THEME_LINE_FROM_BOTTOM_MM,
   THEME_LINE_SIZE,
   PAPERS,
-  PRICE_FIELD_BELOW_MM,
-  PRICE_FIELD_GAP_MM,
-  PRICE_FIELD_H_MM,
-  PRICE_FIELD_W_MM,
   PRICE_FROM_BOTTOM_MM,
   PT_PER_MM,
   TITLE_STEP_MM,
   URL_TRACKING_PT,
   bodyMaxWidthMm,
+  captionLabelStyle,
+  captionLineBudget,
   captionMetrics,
+  captionValueStyle,
   contentRightMm,
   headerMetrics,
+  layoutCaptionValue,
+  mediumLineStyle,
   mmToPt,
   pageLabel,
   placeImage,
@@ -63,10 +65,10 @@ import {
   type PaperId,
 } from "./geometry";
 
-const FOOTER_BRAND = "테오 셀렉션 / Theo Selection";
 const FOOTER_URL_TEXT = "withtheo.art";
-const FIELD_GLYPHS = "0123456789.,$₩원USD()/~≈-–—·: ";
 const DIM_GAP_MM = 3.2;
+const FOOTER_TEXT_SIZE = 8.2;
+const PAGE_NUM_SIZE = 10.6;
 
 export type SelectionPdfImage = {
   bytes: Uint8Array;
@@ -79,7 +81,7 @@ export type SelectionPdfPageInput = {
   artist: string;
   medium: string;
   dimensions: string;
-  /** Null prints an empty USD field. */
+  /** Blank prints no price line and no label. */
   priceText: string | null;
   fxLine1: string | null;
   fxLine2: string | null;
@@ -102,6 +104,8 @@ export type SelectionPdfInput = {
   mediumFont: Uint8Array;
   logoPng: Uint8Array;
   language?: string;
+  /** Phrase beside the logo on every page. Omit for the default. Blank omits the phrase. */
+  footerText?: string;
 };
 
 export type RenderedPageInfo = {
@@ -156,10 +160,10 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       regular.widthOfTextAtSize(value, 10.4),
     ),
     medium: wrapLines(work.medium, mmToPt(bodyMaxWidthMm(pageSize.widthMm)), (value) =>
-      regular.widthOfTextAtSize(value, 10.05),
+      regular.widthOfTextAtSize(value, mediumLineStyle.size),
     ),
     dimensions: wrapLines(work.dimensions, mmToPt(bodyMaxWidthMm(pageSize.widthMm) - 40), (value) =>
-      regular.widthOfTextAtSize(value, 10.1),
+      regular.widthOfTextAtSize(value, captionValueStyle.size),
     ),
   }));
   const caption = captionMetrics({
@@ -171,6 +175,7 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
 
   const infos: RenderedPageInfo[] = [];
   const total = wrapped.length;
+  const footerText = footerPhrase(input.footerText);
   const outline: { title: string; pageIndex: number }[] = [];
   const paintHeader = (page: PDFPage) => {
     drawHeader(page, {
@@ -219,7 +224,7 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       suggestEnlarge: placed.suggestEnlarge,
       tooTight: placed.tooTight,
     });
-    drawCaption(page, pdf, {
+    drawCaption(page, {
       row,
       caption,
       right,
@@ -227,9 +232,9 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       regular,
       artworkHref: row.work.artworkHref,
       priceText: row.work.priceText,
-      fieldName: `price_${row.work.id}`,
       fxLine1: row.work.fxLine1,
       fxLine2: row.work.fxLine2,
+      themeName: row.work.themeName,
     });
     drawFooter(page, {
       pageHeightMm: pageSize.heightMm,
@@ -239,16 +244,8 @@ export async function renderSelectionPdf(input: SelectionPdfInput): Promise<{
       regular,
       label: pageLabel(index + 1, total),
       themeName: row.work.themeName,
+      footerText,
     });
-    if (index === 0) {
-      page.drawText(FIELD_GLYPHS, {
-        font: medium,
-        size: 1,
-        x: 0,
-        y: -30,
-        color: rgb(1, 1, 1),
-      });
-    }
     outline.push({
       title: row.work.yearLabel ? `${row.work.title} · ${row.work.yearLabel}` : row.work.title,
       pageIndex: index,
@@ -341,9 +338,17 @@ function drawHeader(
   }
 }
 
+function priceFloor(fx: boolean, theme: boolean): { mm: number; sizePt: number } {
+  let floor = { mm: FOOTER_RULE_FROM_BOTTOM_MM, sizePt: 0 };
+  if (theme && THEME_LINE_FROM_BOTTOM_MM > floor.mm) {
+    floor = { mm: THEME_LINE_FROM_BOTTOM_MM, sizePt: THEME_LINE_SIZE };
+  }
+  if (fx && FX_LINE1_FROM_BOTTOM_MM > floor.mm) floor = { mm: FX_LINE1_FROM_BOTTOM_MM, sizePt: 8 };
+  return floor;
+}
+
 function drawCaption(
   page: PDFPage,
-  pdf: PDFDocument,
   input: {
     row: {
       title: string[];
@@ -358,9 +363,9 @@ function drawCaption(
     regular: PDFFont;
     artworkHref: string | null;
     priceText: string | null;
-    fieldName: string;
     fxLine1: string | null;
     fxLine2: string | null;
+    themeName?: string | null;
   },
 ) {
   const y = (fromBottom: number) => mmToPt(fromBottom);
@@ -397,74 +402,68 @@ function drawCaption(
   input.row.medium.forEach((line, index) => {
     page.drawText(line, {
       font: input.regular,
-      size: 10.05,
+      size: mediumLineStyle.size,
       x: mmToPt(MARGIN_MM),
       y: y(input.caption.mediumFromBottom - index * BODY_STEP_MM),
-      color: rgb(BODY.r, BODY.g, BODY.b),
+      color: rgb(mediumLineStyle.color.r, mediumLineStyle.color.g, mediumLineStyle.color.b),
     });
   });
   const dimBaseline = input.caption.dimensionsFromBottom;
   page.drawText(DIM_LABEL, {
     font: input.regular,
-    size: 8.65,
+    size: captionLabelStyle.size,
     x: mmToPt(MARGIN_MM),
     y: y(dimBaseline),
-    color: rgb(MUTED.r, MUTED.g, MUTED.b),
+    color: rgb(captionLabelStyle.color.r, captionLabelStyle.color.g, captionLabelStyle.color.b),
   });
-  const dimX = MARGIN_MM + input.regular.widthOfTextAtSize(DIM_LABEL, 8.65) / PT_PER_MM + DIM_GAP_MM;
+  const dimX = MARGIN_MM + input.regular.widthOfTextAtSize(DIM_LABEL, captionLabelStyle.size) / PT_PER_MM + DIM_GAP_MM;
   input.row.dimensions.forEach((line, index) => {
     page.drawText(line, {
       font: input.regular,
-      size: 10.1,
+      size: captionValueStyle.size,
       x: mmToPt(index === 0 ? dimX : MARGIN_MM),
       y: y(dimBaseline - index * BODY_STEP_MM),
-      color: rgb(BODY.r, BODY.g, BODY.b),
+      color: rgb(captionValueStyle.color.r, captionValueStyle.color.g, captionValueStyle.color.b),
     });
   });
 
-  page.drawText(PRICE_LABEL, {
-    font: input.medium,
-    size: 10.1,
-    x: mmToPt(MARGIN_MM),
-    y: y(PRICE_FROM_BOTTOM_MM),
-    color: rgb(BODY.r, BODY.g, BODY.b),
-  });
-  const labelEnd = MARGIN_MM + input.medium.widthOfTextAtSize(PRICE_LABEL, 10.1) / PT_PER_MM;
-  if (input.priceText) {
-    const splitAt = input.priceText.indexOf(" (");
-    const main = splitAt >= 0 ? input.priceText.slice(0, splitAt) : input.priceText;
-    const note = splitAt >= 0 ? input.priceText.slice(splitAt + 1) : "";
-    const mainX = labelEnd + 1.6;
-    page.drawText(main, {
-      font: input.medium,
-      size: 10.6,
-      x: mmToPt(mainX),
-      y: y(PRICE_FROM_BOTTOM_MM),
-      color: rgb(BODY.r, BODY.g, BODY.b),
+  const priceClean = (input.priceText ?? "").replace(/\s+/g, " ").trim();
+  if (priceClean) {
+    const priceXmm = MARGIN_MM + input.regular.widthOfTextAtSize(PRICE_LABEL, captionLabelStyle.size) / PT_PER_MM + DIM_GAP_MM;
+    const floor = priceFloor(Boolean(input.fxLine1), Boolean((input.themeName ?? "").trim()));
+    const laid = layoutCaptionValue({
+      text: priceClean,
+      firstWidth: mmToPt(Math.max(1, input.right - priceXmm)),
+      nextWidth: mmToPt(Math.max(1, input.right - MARGIN_MM)),
+      maxLines: captionLineBudget({
+        baselineMm: PRICE_FROM_BOTTOM_MM,
+        stepMm: BODY_STEP_MM,
+        sizePt: captionValueStyle.size,
+        floorMm: floor.mm,
+        floorSizePt: floor.sizePt,
+      }),
+      widthAt: (value, size) => input.regular.widthOfTextAtSize(value, size),
+      size: captionValueStyle.size,
+      minSize: 7,
     });
-    if (note) {
-      const noteX = mainX + input.medium.widthOfTextAtSize(main, 10.6) / PT_PER_MM + 1.4;
-      page.drawText(note, {
+    if (laid.lines.length > 0) {
+      page.drawText(PRICE_LABEL, {
         font: input.regular,
-        size: 9.4,
-        x: mmToPt(noteX),
+        size: captionLabelStyle.size,
+        x: mmToPt(MARGIN_MM),
         y: y(PRICE_FROM_BOTTOM_MM),
-        color: rgb(MUTED.r, MUTED.g, MUTED.b),
+        color: rgb(captionLabelStyle.color.r, captionLabelStyle.color.g, captionLabelStyle.color.b),
+      });
+      laid.lines.forEach((line, index) => {
+        page.drawText(line, {
+          font: input.regular,
+          size: laid.size,
+          x: mmToPt(index === 0 ? priceXmm : MARGIN_MM),
+          y: y(PRICE_FROM_BOTTOM_MM - index * BODY_STEP_MM),
+          color: rgb(captionValueStyle.color.r, captionValueStyle.color.g, captionValueStyle.color.b),
+        });
       });
     }
-  } else {
-    const field = pdf.getForm().createTextField(input.fieldName);
-    field.addToPage(page, {
-      x: mmToPt(labelEnd + PRICE_FIELD_GAP_MM),
-      y: mmToPt(PRICE_FROM_BOTTOM_MM - PRICE_FIELD_BELOW_MM),
-      width: mmToPt(PRICE_FIELD_W_MM),
-      height: mmToPt(PRICE_FIELD_H_MM),
-      borderWidth: 0,
-      font: input.medium,
-      textColor: rgb(BODY.r, BODY.g, BODY.b),
-    });
-    field.setFontSize(10.6);
-    field.updateAppearances(input.medium);
   }
   if (input.fxLine1) {
     page.drawText(input.fxLine1, {
@@ -496,6 +495,7 @@ function drawFooter(
     regular: PDFFont;
     label: string;
     themeName?: string | null;
+    footerText: string;
   },
 ) {
   const ruleY = mmToPt(FOOTER_RULE_FROM_BOTTOM_MM);
@@ -511,28 +511,38 @@ function drawFooter(
     width: mmToPt(LOGO_W_MM),
     height: mmToPt(LOGO_H_MM),
   });
-  page.drawText(FOOTER_BRAND, {
-    font: input.medium,
-    size: 8.2,
-    x: mmToPt(FOOTER_TEXT_X_MM),
-    y: mmToPt(FOOTER_BRAND_FROM_BOTTOM_MM),
-    color: rgb(BODY.r, BODY.g, BODY.b),
-  });
+  const pageWidth = trackedWidth(input.label, input.medium, PAGE_NUM_SIZE, PAGE_NUM_TRACKING_PT);
+  const pageLeft = mmToPt(input.right) - pageWidth;
+  const footerMax = pageLeft - mmToPt(2) - mmToPt(FOOTER_TEXT_X_MM);
+  const footerLine = input.footerText
+    ? fitLine(input.footerText, input.medium, FOOTER_TEXT_SIZE, Math.max(0, footerMax))
+    : "";
+  if (footerLine) {
+    page.drawText(footerLine, {
+      font: input.medium,
+      size: FOOTER_TEXT_SIZE,
+      x: mmToPt(FOOTER_TEXT_X_MM),
+      y: mmToPt(FOOTER_BRAND_FROM_BOTTOM_MM),
+      color: rgb(BODY.r, BODY.g, BODY.b),
+    });
+  }
   drawTracked(page, FOOTER_URL_TEXT, input.regular, 8, mmToPt(FOOTER_TEXT_X_MM), mmToPt(FOOTER_URL_FROM_BOTTOM_MM), MUTED, URL_TRACKING_PT);
-  const pageWidth = trackedWidth(input.label, input.medium, 10.6, PAGE_NUM_TRACKING_PT);
   drawTracked(
     page,
     input.label,
     input.medium,
-    10.6,
-    mmToPt(input.right) - pageWidth,
+    PAGE_NUM_SIZE,
+    pageLeft,
     mmToPt(PAGE_NUM_FROM_BOTTOM_MM),
     INK,
     PAGE_NUM_TRACKING_PT,
   );
-  const brandEnd = FOOTER_TEXT_X_MM + input.medium.widthOfTextAtSize(FOOTER_BRAND, 8.2) / PT_PER_MM;
-  const linkRight = Math.max(73, brandEnd + 1);
-  addLink(page, mmToPt(MARGIN_MM), mmToPt(9.5), mmToPt(linkRight - MARGIN_MM), mmToPt(19 - 9.5), THEO_HOME);
+  const logoRight = LOGO_X_MM + LOGO_W_MM;
+  const textRight = footerLine
+    ? FOOTER_TEXT_X_MM + input.medium.widthOfTextAtSize(footerLine, FOOTER_TEXT_SIZE) / PT_PER_MM
+    : logoRight;
+  const linkRight = Math.min(pageLeft / PT_PER_MM - 1, Math.max(logoRight, textRight) + 1);
+  addLink(page, mmToPt(MARGIN_MM), mmToPt(9.5), mmToPt(Math.max(0, linkRight - MARGIN_MM)), mmToPt(19 - 9.5), THEO_HOME);
   const theme = fitLine(
     (input.themeName ?? "").replace(/\s+/g, " ").trim(),
     input.regular,

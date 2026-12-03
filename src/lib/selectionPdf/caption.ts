@@ -3,7 +3,11 @@
  * Support is translated only when the words say it. Panel is not wood.
  */
 
+import { formatKrw, formatUsd } from "./money";
+
 export const PRICE_LABEL = "가격 (Price, USD):";
+/** Printed under the logo unless this PDF sets another phrase. */
+export const SELECTION_FOOTER = "테오 셀렉션 / Theo Selection";
 export const YEAR_LABEL = "제작연도 / Year";
 export const DIM_LABEL = "크기 / Dimensions";
 export const MEDIUM_UNSPECIFIED = "재료 미기재 / Medium not specified";
@@ -293,6 +297,42 @@ function finite(value: number | null | undefined): number | null {
 /** The feature name users see. 작품선 is not a term we show. */
 export function selectionDisplayName(value: string): string {
   return value.split("작품선").join("셀렉션");
+}
+
+/** One phrase for every page. A blank string prints no phrase. Omitted keeps the default. */
+export function footerPhrase(value: string | null | undefined): string {
+  if (typeof value !== "string") return SELECTION_FOOTER;
+  return selectionDisplayName(value).replace(/\s+/g, " ").trim();
+}
+
+/** Price shown on the preparation row. Blank means the row leaves that spot empty. */
+export function prepPriceText(input: {
+  shareable: "blank" | "usd" | "krw" | "unsupported";
+  publicAmount: number | null;
+  typed?: string | null;
+  canType: boolean;
+}): string {
+  if (input.shareable === "usd" && input.publicAmount != null && Number.isFinite(input.publicAmount)) {
+    return `USD ${formatUsd(input.publicAmount)}`;
+  }
+  if (input.shareable === "krw" && input.publicAmount != null && Number.isFinite(input.publicAmount)) {
+    return `KRW ${formatKrw(input.publicAmount)}`;
+  }
+  if (!input.canType || input.shareable === "usd" || input.shareable === "krw") return "";
+  return (input.typed ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** Year, size, medium, and price on one preparation line. Empty parts are left out. */
+export function pdfPrepLine(parts: {
+  year?: string | null;
+  size?: string | null;
+  medium?: string | null;
+  price?: string | null;
+}): string {
+  return [parts.year, parts.size, parts.medium, parts.price]
+    .map((part) => (part ?? "").replace(/\s+/g, " ").trim())
+    .filter((part) => part.length > 0)
+    .join(" · ");
 }
 
 export function selectionPdfFilename(title: string, paper: "a4" | "letter"): string {

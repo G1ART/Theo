@@ -16,6 +16,8 @@ const root = process.cwd();
   assert.equal(messages.ko["boards.pdf.open"], "셀렉션 PDF");
   assert.equal(messages.ko["boards.pdf.title"], "셀렉션 PDF");
   assert.equal(messages.ko["boards.pdf.issuePrice"], "이번 셀렉션의 USD 가격");
+  assert.equal(messages.ko["boards.pdf.footer"], "꼬리말");
+  assert.equal(messages.en["boards.pdf.footer"], "Footer");
   assert.equal(messages.ko["boards.pdf.themes"], "테마 표시");
   assert.equal(messages.en["boards.pdf.themes"], "Show themes");
   assert.equal(messages.en["boards.pdf.open"], "Export selection");
@@ -44,6 +46,97 @@ const root = process.cwd();
   assert.equal(single.dimensionsFromBottom, 54.2);
   assert.equal(single.priceFromBottom, 42.9);
   assert.equal(single.imageBottomFromBottom, 89.8);
+  assert.equal(geometry.captionValueStyle.font, "regular");
+  assert.equal(geometry.captionValueStyle.size, 10.1);
+  assert.equal(geometry.captionValueStyle.color, geometry.BODY);
+  assert.equal(geometry.captionLabelStyle.font, "regular");
+  assert.equal(geometry.captionLabelStyle.color, geometry.MUTED);
+  assert.equal(geometry.mediumLineStyle.font, geometry.captionValueStyle.font);
+  assert.equal(geometry.mediumLineStyle.color, geometry.captionValueStyle.color);
+  assert.equal(geometry.captionLineBudget({
+    baselineMm: 42.9,
+    stepMm: 5.45,
+    sizePt: 10.1,
+    floorMm: 33.7,
+    floorSizePt: 8,
+  }), 1);
+  assert.equal(geometry.captionLineBudget({
+    baselineMm: 42.9,
+    stepMm: 5.45,
+    sizePt: 10.1,
+    floorMm: 24.5,
+    floorSizePt: 8,
+  }), 3);
+  const widthAt = (value: string, size: number) => value.length * size;
+  assert.deepEqual(geometry.layoutCaptionValue({
+    text: "5,000",
+    firstWidth: 80,
+    nextWidth: 120,
+    maxLines: 2,
+    widthAt,
+    size: 10.1,
+    minSize: 7,
+  }), { lines: ["5,000"], size: 10.1 });
+  assert.deepEqual(geometry.layoutCaptionValue({
+    text: "abcdefghij",
+    firstWidth: 50,
+    nextWidth: 50,
+    maxLines: 2,
+    widthAt,
+    size: 10,
+    minSize: 7,
+  }), { lines: ["abcde", "fghij"], size: 10 });
+  const shrunk = geometry.layoutCaptionValue({
+    text: "abcdefghij",
+    firstWidth: 50,
+    nextWidth: 50,
+    maxLines: 1,
+    widthAt,
+    size: 10,
+    minSize: 7,
+  });
+  assert.equal(shrunk.lines.length, 1);
+  assert.ok(shrunk.size < 10);
+  assert.ok(widthAt(shrunk.lines[0], shrunk.size) <= 50);
+  assert.equal(caption.pdfPrepLine({
+    year: "1995",
+    size: "30 × 40 cm",
+    medium: "아크릴",
+    price: "5,000",
+  }), "1995 · 30 × 40 cm · 아크릴 · 5,000");
+  assert.equal(caption.pdfPrepLine({
+    year: "1995",
+    size: "30 × 40 cm",
+    medium: "아크릴",
+    price: "   ",
+  }), "1995 · 30 × 40 cm · 아크릴");
+  assert.equal(caption.pdfPrepLine({
+    year: "1995",
+    size: "30 × 40 cm",
+    medium: "아크릴",
+    price: "",
+  }).includes("가격"), false);
+  assert.equal(caption.prepPriceText({
+    shareable: "blank",
+    publicAmount: null,
+    typed: "  ",
+    canType: true,
+  }), "");
+  assert.equal(caption.prepPriceText({
+    shareable: "blank",
+    publicAmount: null,
+    typed: "5,000",
+    canType: true,
+  }), "5,000");
+  assert.equal(caption.prepPriceText({
+    shareable: "usd",
+    publicAmount: 5000,
+    typed: "1",
+    canType: true,
+  }), "USD 5,000");
+  assert.equal(caption.footerPhrase(undefined), caption.SELECTION_FOOTER);
+  assert.equal(caption.footerPhrase("   "), "");
+  assert.equal(caption.footerPhrase("갤러리 작품선"), "갤러리 셀렉션");
   const header = geometry.headerMetrics(1, 1);
   assert.equal(header.koFromTop[0], 15.2);
   assert.equal(header.enFromTop[0], 20.8);
@@ -366,8 +459,7 @@ const root = process.cwd();
   const year = find("1995");
   assert.ok(Math.abs(year.baseline - 75.65) < 0.05);
   assert.ok(Math.abs(year.right - 189) < 0.4);
-  const price = find("가격 (Price, USD):");
-  assert.ok(Math.abs(price.baseline - 42.9) < 0.05);
+  assert.equal(lines.some((line) => line.str.includes("가격")), false);
   const pageNo = lines
     .filter((line) => Math.abs(line.baseline - 12.15) < 0.08)
     .sort((a, b) => a.x - b.x);
@@ -377,11 +469,7 @@ const root = process.cwd();
   assert.equal(lines.some((line) => line.str.includes("작품선")), false);
 
   const annotations = await page.getAnnotations();
-  const widget = annotations.find((item) => item.fieldName === "price_16026d51-08b0-4f7c-a607-9a66f65aa071");
-  assert.ok(widget);
-  const field = widget.rect;
-  const fieldMm = field.map((value: number) => mm(value));
-  assert.ok(Math.abs(fieldMm[2] - fieldMm[0] - 74) < 0.15);
+  assert.equal(annotations.some((item) => item.subtype === "Widget"), false);
   const link = annotations.find((item) => item.url === "https://www.withtheo.art/artwork/16026d51-08b0-4f7c-a607-9a66f65aa071");
   assert.ok(link);
   const home = annotations.find((item) => item.url === "https://withtheo.art/");
@@ -417,7 +505,34 @@ const root = process.cwd();
   const pricedSize = pricedPage.getViewport({ scale: 1 });
   assert.ok(Math.abs(pricedSize.width - geometry.mmToPt(215.9)) < 0.05);
   const pricedText = await pricedPage.getTextContent();
-  assert.equal(pricedText.items.some((item) => "str" in item && item.str === "5,000"), true);
+  const pricedLines = pricedText.items
+    .filter((item): item is typeof item & { str: string; transform: number[]; width: number; fontName: string } => "str" in item && item.str.length > 0)
+    .map((item) => ({
+      str: item.str,
+      baseline: mm(item.transform[5]),
+      size: Math.hypot(item.transform[2], item.transform[3]) || Math.abs(item.transform[0]),
+      right: mm(item.transform[4] + item.width),
+      fontName: item.fontName,
+    }));
+  const pricedFind = (value: string) => {
+    const found = pricedLines.find((line) => line.str === value);
+    assert.ok(found, value);
+    return found;
+  };
+  const pricedAmount = pricedFind("5,000");
+  const pricedLabel = pricedFind("가격 (Price, USD):");
+  const pricedDim = pricedFind("66 × 50.8 cm (26 × 20 in)");
+  const pricedMedium = pricedFind("목재 패널에 혼합재료 / Mixed media on wood panel");
+  const pricedSizeLabel = pricedFind("크기 / Dimensions");
+  assert.ok(Math.abs(pricedAmount.size - pricedDim.size) < 0.05);
+  assert.ok(Math.abs(pricedAmount.size - geometry.captionValueStyle.size) < 0.05);
+  assert.equal(pricedAmount.fontName, pricedDim.fontName);
+  assert.equal(pricedAmount.fontName, pricedMedium.fontName);
+  assert.ok(Math.abs(pricedAmount.baseline - pricedLabel.baseline) < 0.05);
+  assert.ok(Math.abs(pricedAmount.baseline - 42.9) < 0.05);
+  assert.equal(pricedLabel.fontName, pricedSizeLabel.fontName);
+  assert.ok(Math.abs(pricedLabel.size - pricedSizeLabel.size) < 0.05);
+  assert.ok(pricedAmount.right <= 215.9 - 21 + 0.4);
   const pricedAnnots = await pricedPage.getAnnotations();
   assert.equal(pricedAnnots.some((item) => item.subtype === "Widget"), false);
 
@@ -626,6 +741,17 @@ const root = process.cwd();
   assert.ok(panelSrc.includes("const [showThemes, setShowThemes] = useState(false)"));
   assert.ok(panelSrc.includes('t("boards.pdf.themes")'));
   assert.ok(panelSrc.includes("showThemes,"));
+  assert.ok(panelSrc.includes('const PREP_META = "text-xs text-zinc-500"'));
+  assert.ok(panelSrc.includes("className={PREP_META}"));
+  assert.ok(panelSrc.includes("${PREP_META}"));
+  assert.ok(panelSrc.includes("pdfPrepLine"));
+  assert.equal(panelSrc.includes('t("boards.pdf.noPrice")'), false);
+  assert.ok(panelSrc.includes('t("boards.pdf.footer")'));
+  assert.ok(panelSrc.includes("footerText,"));
+  assert.ok(routeSrc.includes("footerText"));
+  assert.equal(routeSrc.includes("footer_text"), false);
+  assert.ok(renderSrc.includes("captionValueStyle"));
+  assert.ok(renderSrc.includes("subset: false"));
 
   const solid = async (width: number, height: number, color: { r: number; g: number; b: number }) =>
     new Uint8Array(await sharp({
@@ -898,6 +1024,10 @@ const root = process.cwd();
   const brand = onPages[1].find((line) => line.str.includes("테오 셀렉션"));
   assert.ok(brand);
   assert.ok(Math.abs(brand.baseline - geometry.FOOTER_BRAND_FROM_BOTTOM_MM) < 0.05);
+  assert.equal(
+    atBaseline(onPages[1], geometry.FOOTER_BRAND_FROM_BOTTOM_MM).map((line) => line.str).join(""),
+    caption.SELECTION_FOOTER,
+  );
   assert.ok(painted[0].baseline - brand.baseline > 8);
   assert.ok(onPages[1].some((line) => Math.abs(line.baseline - geometry.PAGE_NUM_FROM_BOTTOM_MM) < 0.05));
   assert.equal(onPages[1].some((line) => line.str.includes("테마 없음")), false);
@@ -932,6 +1062,265 @@ const root = process.cwd();
     return obj instanceof pdfLib.PDFRawStream && obj.contents.length > 500_000;
   });
   assert.ok(fullFonts.length >= 2, `embedded font streams ${fullFonts.length}`);
+
+  const readPageLines = async (pdfPage: { getTextContent: () => Promise<{ items: unknown[] }> }) => {
+    const content = await pdfPage.getTextContent();
+    return content.items
+      .filter((item): item is { str: string; transform: number[]; width: number } =>
+        !!item && typeof item === "object" && "str" in item && typeof item.str === "string" && item.str.length > 0)
+      .map((item) => ({
+        str: item.str,
+        x: (item.transform[4] * 25.4) / 72,
+        baseline: (item.transform[5] * 25.4) / 72,
+        size: Math.hypot(item.transform[2], item.transform[3]) || Math.abs(item.transform[0]),
+        right: ((item.transform[4] + item.width) * 25.4) / 72,
+      }));
+  };
+  const pageImages = async (pdfPage: { getOperatorList: () => Promise<{ fnArray: number[]; argsArray: unknown[] }> }) => {
+    const ops = await pdfPage.getOperatorList();
+    const nameById = Object.fromEntries(Object.entries(pdfjs.OPS).map(([key, value]) => [value, key]));
+    const mm = (pt: number) => (pt * 25.4) / 72;
+    let origin = { x: 0, y: 0 };
+    let scale = { w: 0, h: 0 };
+    const found: { x: number; y: number; w: number; h: number }[] = [];
+    for (let i = 0; i < ops.fnArray.length; i += 1) {
+      const name = nameById[ops.fnArray[i]];
+      const args = ops.argsArray[i] as number[];
+      if (name === "transform" && args.length >= 6) {
+        const [a, b, c, d, e, f] = args;
+        if (a === 1 && b === 0 && c === 0 && d === 1 && (e !== 0 || f !== 0)) origin = { x: e, y: f };
+        else if (b === 0 && c === 0 && e === 0 && f === 0 && a > 0 && d > 0 && (a !== 1 || d !== 1)) {
+          scale = { w: a, h: d };
+        }
+      } else if (name === "paintImageXObject" && scale.w > 0) {
+        found.push({ x: mm(origin.x), y: mm(origin.y), w: mm(scale.w), h: mm(scale.h) });
+      }
+    }
+    return found;
+  };
+  const assertLogoAndPage = (
+    lines: { str: string; x: number; baseline: number; right: number }[],
+    images: { x: number; y: number; w: number; h: number }[],
+    pageCount: number,
+    index: number,
+  ) => {
+    const logo = images.find((image) => Math.abs(image.w - geometry.LOGO_W_MM) < 0.4);
+    assert.ok(logo, `logo missing among ${images.map((image) => `${image.x.toFixed(2)},${image.y.toFixed(2)} ${image.w.toFixed(2)}x${image.h.toFixed(2)}`).join(" | ")}`);
+    assert.ok(
+      Math.abs(logo.x - geometry.LOGO_X_MM) < 0.25,
+      `logo x ${logo.x.toFixed(2)} y ${logo.y.toFixed(2)} w ${logo.w.toFixed(2)} h ${logo.h.toFixed(2)}`,
+    );
+    assert.ok(Math.abs(logo.y - geometry.LOGO_Y_MM) < 0.25, `logo y ${logo.y.toFixed(2)}`);
+    const nums = lines
+      .filter((line) => Math.abs(line.baseline - geometry.PAGE_NUM_FROM_BOTTOM_MM) < 0.12)
+      .sort((a, b) => a.x - b.x);
+    assert.equal(nums.map((line) => line.str).join(""), geometry.pageLabel(index, pageCount));
+    assert.ok(Math.abs(nums[nums.length - 1].right - (210 - 21)) < 0.5);
+  };
+
+  const longPrice = `${"12,500 ".repeat(16)}(약 / approx. KRW ${"8".repeat(30)})`;
+  const fittingPrice = "5,000 (약 / approx. KRW 6,700,933)";
+  const pricePdf = await render.renderSelectionPdf({
+    paper: "a4",
+    selectionKo: "가격 표기",
+    selectionEn: "Prices",
+    issuerKo: "테오",
+    issuerEn: "Theo",
+    issuerUrl: null,
+    regularFont: regular,
+    mediumFont: medium,
+    logoPng: logo,
+    works: [longPrice, fittingPrice, ""].map((priceText, index) => ({
+      id: `price-${index}`,
+      title: index === 2 ? "빈 가격" : "가격 있는 작품",
+      yearLabel: "2020",
+      artist: "현혜명",
+      medium: "캔버스에 아크릴",
+      dimensions: "40 × 40 cm",
+      priceText: priceText || null,
+      fxLine1: index === 0 ? "환율 / FX 1,340.19 KRW/USD" : null,
+      fxLine2: null,
+      image: { bytes: images[0] },
+      enlarge: false,
+      artworkHref: null,
+      themeName: index === 0 ? "회화" : null,
+    })),
+  });
+  const priceDoc = await pdfjs.getDocument({ data: pricePdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  assert.equal(priceDoc.numPages, 3);
+  for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
+    const pdfPage = await priceDoc.getPage(pageNumber);
+    const lines = await readPageLines(pdfPage);
+    const boxes = lines.map((line) => ({
+      ...line,
+      bottom: line.baseline - (line.size * 25.4) / 72 * 0.25,
+      top: line.baseline + (line.size * 25.4) / 72 * 0.92,
+    }));
+    for (const box of boxes) {
+      assert.ok(box.x >= 18, `${box.str} left ${box.x}`);
+      assert.ok(box.right <= 190.5, `${box.str} right ${box.right}`);
+    }
+    for (let a = 0; a < boxes.length; a += 1) {
+      for (let b = a + 1; b < boxes.length; b += 1) {
+        const left = Math.max(boxes[a].x, boxes[b].x);
+        const right = Math.min(boxes[a].right, boxes[b].right);
+        const bottom = Math.max(boxes[a].bottom, boxes[b].bottom);
+        const top = Math.min(boxes[a].top, boxes[b].top);
+        if (right - left > 0.6 && top - bottom > 0.6) {
+          assert.fail(`price overlap p${pageNumber} ${boxes[a].str} / ${boxes[b].str}`);
+        }
+      }
+    }
+  }
+  const blankPrice = await readPageLines(await priceDoc.getPage(3));
+  assert.equal(blankPrice.some((line) => line.str.includes("가격 (Price")), false);
+  assert.equal(blankPrice.some((line) => line.str === "빈 가격"), true);
+  const fitLines = await readPageLines(await priceDoc.getPage(2));
+  const fitAmount = fitLines.filter((line) => line.str.includes("5,000") || line.str.includes("KRW"));
+  assert.ok(fitAmount.length > 0);
+  for (const line of fitAmount) {
+    assert.ok(Math.abs(line.size - geometry.captionValueStyle.size) < 0.05, `size ${line.size}`);
+    assert.ok(line.right <= 189.4);
+  }
+  const longLines = await readPageLines(await priceDoc.getPage(1));
+  const longBits = longLines.filter((line) => line.str.includes("12,500") || line.str.includes("…"));
+  assert.ok(longBits.length > 0);
+  for (const line of longBits) assert.ok(line.right <= 189.4);
+  const themeBits = longLines.filter((line) => Math.abs(line.baseline - geometry.THEME_LINE_FROM_BOTTOM_MM) < 0.15);
+  assert.equal(themeBits.map((line) => line.str).join(""), "회화");
+
+  const customFooter = "갤러리 셀렉션";
+  const footerPdf = await render.renderSelectionPdf({
+    paper: "a4",
+    selectionKo: "꼬리말",
+    selectionEn: "Footer",
+    issuerKo: "테오",
+    issuerEn: "Theo",
+    issuerUrl: null,
+    footerText: customFooter,
+    regularFont: regular,
+    mediumFont: medium,
+    logoPng: logo,
+    works: [0, 1, 2].map((index) => ({
+      id: `foot-${index}`,
+      title: `작품 ${index + 1}`,
+      yearLabel: "2019",
+      artist: "현혜명",
+      medium: "종이에 잉크",
+      dimensions: "20 × 20 cm",
+      priceText: null,
+      fxLine1: null,
+      fxLine2: null,
+      image: { bytes: images[0] },
+      enlarge: false,
+      artworkHref: null,
+      themeName: index === 1 ? "회화" : null,
+    })),
+  });
+  const footerDoc = await pdfjs.getDocument({ data: footerPdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  assert.equal(footerDoc.numPages, 3);
+  for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
+    const pdfPage = await footerDoc.getPage(pageNumber);
+    const lines = await readPageLines(pdfPage);
+    const phrase = lines
+      .filter((line) => Math.abs(line.baseline - geometry.FOOTER_BRAND_FROM_BOTTOM_MM) < 0.12)
+      .sort((a, b) => a.x - b.x);
+    assert.equal(phrase.map((line) => line.str).join(""), customFooter);
+    assert.ok(Math.abs(phrase[0].x - geometry.FOOTER_TEXT_X_MM) < 0.2);
+    const nums = lines
+      .filter((line) => Math.abs(line.baseline - geometry.PAGE_NUM_FROM_BOTTOM_MM) < 0.12)
+      .sort((a, b) => a.x - b.x);
+    assert.ok(phrase[phrase.length - 1].right < nums[0].x - 0.8);
+    await assertLogoAndPage(lines, await pageImages(pdfPage), 3, pageNumber);
+    if (pageNumber === 2) {
+      const theme = lines.filter((line) => Math.abs(line.baseline - geometry.THEME_LINE_FROM_BOTTOM_MM) < 0.15);
+      assert.equal(theme.map((line) => line.str).join(""), "회화");
+      assert.ok(theme[0].baseline - phrase[0].baseline > 8);
+    }
+  }
+
+  const emptyFooter = await render.renderSelectionPdf({
+    paper: "a4",
+    selectionKo: "빈 꼬리말",
+    selectionEn: "No footer",
+    issuerKo: "테오",
+    issuerEn: "Theo",
+    issuerUrl: null,
+    footerText: "   ",
+    regularFont: regular,
+    mediumFont: medium,
+    logoPng: logo,
+    works: [{
+      id: "empty-footer",
+      title: "문구 없음",
+      yearLabel: "2018",
+      artist: "현혜명",
+      medium: "종이에 잉크",
+      dimensions: "20 × 20 cm",
+      priceText: null,
+      fxLine1: null,
+      fxLine2: null,
+      image: { bytes: images[0] },
+      enlarge: false,
+      artworkHref: null,
+      themeName: "회화",
+    }],
+  });
+  const emptyDoc = await pdfjs.getDocument({ data: emptyFooter.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  const emptyPage = await emptyDoc.getPage(1);
+  const emptyLines = await readPageLines(emptyPage);
+  assert.equal(emptyLines.some((line) => Math.abs(line.baseline - geometry.FOOTER_BRAND_FROM_BOTTOM_MM) < 0.15), false);
+  assert.equal(emptyLines.some((line) => line.str.includes("테오 셀렉션")), false);
+  assert.ok(emptyLines.some((line) => line.str === "w" && Math.abs(line.baseline - geometry.FOOTER_URL_FROM_BOTTOM_MM) < 0.2));
+  const emptyTheme = emptyLines.filter((line) => Math.abs(line.baseline - geometry.THEME_LINE_FROM_BOTTOM_MM) < 0.15);
+  assert.equal(emptyTheme.map((line) => line.str).join(""), "회화");
+  await assertLogoAndPage(emptyLines, await pageImages(emptyPage), 1, 1);
+
+  const longFooterPdf = await render.renderSelectionPdf({
+    paper: "a4",
+    selectionKo: "긴 꼬리말",
+    selectionEn: "Long footer",
+    issuerKo: "테오",
+    issuerEn: "Theo",
+    issuerUrl: null,
+    footerText: "가".repeat(80),
+    regularFont: regular,
+    mediumFont: medium,
+    logoPng: logo,
+    works: [{
+      id: "long-footer",
+      title: "긴 문구",
+      yearLabel: "2017",
+      artist: "현혜명",
+      medium: "종이에 잉크",
+      dimensions: "20 × 20 cm",
+      priceText: null,
+      fxLine1: null,
+      fxLine2: null,
+      image: { bytes: images[0] },
+      enlarge: false,
+      artworkHref: null,
+      themeName: "회화",
+    }],
+  });
+  const longFooterDoc = await pdfjs.getDocument({ data: longFooterPdf.bytes, disableWorker: true } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+  const longFooterPage = await longFooterDoc.getPage(1);
+  const longFooterLines = await readPageLines(longFooterPage);
+  const longPhrase = longFooterLines
+    .filter((line) => Math.abs(line.baseline - geometry.FOOTER_BRAND_FROM_BOTTOM_MM) < 0.12)
+    .sort((a, b) => a.x - b.x);
+  const longPhraseText = longPhrase.map((line) => line.str).join("");
+  assert.ok(longPhraseText.startsWith("가"));
+  assert.ok(longPhraseText.endsWith("…"));
+  assert.ok(longPhraseText.length < 80);
+  const longNums = longFooterLines
+    .filter((line) => Math.abs(line.baseline - geometry.PAGE_NUM_FROM_BOTTOM_MM) < 0.12)
+    .sort((a, b) => a.x - b.x);
+  assert.ok(longPhrase[longPhrase.length - 1].right < longNums[0].x - 0.8);
+  const longFooterTheme = longFooterLines.filter((line) => Math.abs(line.baseline - geometry.THEME_LINE_FROM_BOTTOM_MM) < 0.15);
+  assert.equal(longFooterTheme.map((line) => line.str).join(""), "회화");
+  assert.ok(longFooterTheme[0].baseline - longPhrase[0].baseline > 8);
+  await assertLogoAndPage(longFooterLines, await pageImages(longFooterPage), 1, 1);
 
   console.log("selection-pdf: ok");
 })().catch((error) => {
