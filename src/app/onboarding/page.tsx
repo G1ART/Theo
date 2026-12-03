@@ -41,6 +41,10 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from "@/lib/supabase/auth";
+import {
+  isSignupMailRejectCode,
+  type SignupMailRejectCode,
+} from "@/lib/email/signupDelivery";
 import { messageKeyForOAuthCode, type OAuthSurface } from "@/lib/auth/oauthSignup";
 import { useOAuthReturnNotice } from "@/lib/auth/useOAuthReturnNotice";
 import { signInWithOAuthProvider } from "@/lib/supabase/oauth";
@@ -70,6 +74,7 @@ export function OnboardingAccountForm({
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [signupEmailSent, setSignupEmailSent] = useState(false);
+  const [deliveryProblem, setDeliveryProblem] = useState<SignupMailRejectCode | null>(null);
   const [duplicateEmailFor, setDuplicateEmailFor] = useState<string | null>(null);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -135,13 +140,13 @@ export function OnboardingAccountForm({
     }
 
     setLoading(true);
+    try {
     const { data, error: err } = await signUpWithPassword(
       trimmedEmail,
       password,
       undefined,
       nextPath,
     );
-    setLoading(false);
 
     if (err) {
       setError(err.message);
@@ -161,14 +166,20 @@ export function OnboardingAccountForm({
         return;
       }
       if (isUnconfirmedAuthError(loginErr)) {
+        const delivery = await deliverSignupConfirmation(trimmedEmail, nextPath);
+        setDeliveryProblem(
+          isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+        );
         setSignupEmailSent(true);
-        void deliverSignupConfirmation(trimmedEmail, nextPath);
         return;
       }
       const again = await fetchSignupEmailStep(trimmedEmail);
       if (again.checked && again.action === "continue") {
+        const delivery = await deliverSignupConfirmation(trimmedEmail, nextPath);
+        setDeliveryProblem(
+          isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+        );
         setSignupEmailSent(true);
-        void deliverSignupConfirmation(trimmedEmail, nextPath);
         return;
       }
       setDuplicateEmailFor(trimmedEmail);
@@ -176,13 +187,19 @@ export function OnboardingAccountForm({
     }
 
     if (data?.user && !data?.session) {
+      const delivery = await deliverSignupConfirmation(trimmedEmail, nextPath);
+      setDeliveryProblem(
+        isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+      );
       setSignupEmailSent(true);
-      void deliverSignupConfirmation(trimmedEmail, nextPath);
       return;
     }
 
     if (data?.session?.user?.id) {
       await onAccountReady(data.session.user.id);
+    }
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -306,7 +323,11 @@ export function OnboardingAccountForm({
             email={email}
             password={password}
             nextPath={nextPath}
-            onChangeEmail={() => setSignupEmailSent(false)}
+            deliveryProblem={deliveryProblem}
+            onChangeEmail={() => {
+              setDeliveryProblem(null);
+              setSignupEmailSent(false);
+            }}
             onConfirmed={(userId) => {
               void onAccountReady(userId);
             }}

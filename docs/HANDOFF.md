@@ -2,6 +2,26 @@
 
 Last updated: 2026-12-02
 
+## 2026-12-02 — 한메일 인증 메일이 Daum에서 554로 거절되던 가입
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·변경 없음.** 가입 확인 메일은 기존 `SENDGRID_API_KEY`, `INVITE_FROM_EMAIL` 을 그대로 쓴다.
+
+- 원인: 한메일(`hanmail.net`, 가입 주소에 `hanmail.com` 은 없음)로 나간 인증 메일은 SendGrid가 접수하지만 Daum 스팸 시스템(DAS41)이 `554 5.7.1 ... blocked automatically by anti-spam system (E04)` 로 거절한다. 거절된 IP는 `149.72.123.24`, `149.72.154.232`, `159.183.235.50`. 가입 화면은 그 거절을 보지 못하고 "메일을 보냈으니 받은편지함을 보라"고만 했고, 다시 보내기는 같은 서버로 한 통을 더 넣었다.
+- 오늘 네이버 미인증 1건은 그 차단이 아니다. SendGrid 반송은 `550 5.1.1 No such user` 로, 그 메일함이 없다. 네이버 전체 미인증 비율은 지메일과 같다. 예전에 쌓인 네이버 반송도 같은 550 한 건이다.
+- 가입 직후 `/api/auth/signup-link` 가 한메일·다음·네이버·카카오·핫메일 계열은 최대 6초 동안 반송·차단 목록을 본다. 거절이 있으면 두 번째 메일은 보내지 않고, 화면은 받은편지함 안내 대신 거절 사유를 보여 준다. 지메일·아이클라우드 경로는 그 대기를 하지 않는다.
+- 활성화 메일의 클릭·열람 추적은 끈다. 일회용 인증 링크가 SendGrid 주소로 바뀌지 않게 한다.
+- 인증 자체는 끄지 않았고, 유저를 임의로 확인 처리하지 않았다.
+
+**대표님이 바꿔야 받는 한메일이 실제로 열린다.** 코드는 거절을 숨기지 않을 뿐, Daum의 IP 차단을 풀지는 못한다.
+
+1. Supabase Dashboard → 프로젝트 **abstract-mvp** (`sgufonscldvdwfgzltfw`) → **Authentication** → **Emails** → **SMTP Settings**
+2. 현재 값: Host `smtp.sendgrid.net`, Port `587`, Username `apikey`, Sender email `henry@g-1.art`, Sender name `G1.ART`
+3. 이 호스트의 공유 IP를 Daum이 E04로 막고 있다. Host를 Daum이 막지 않는 발송 서비스로 바꾸거나, SendGrid에서 dedicated IP를 켜고 그 IP의 허용을 Daum에 요청한다. 도메인 인증 `em999.g-1.art` 는 이미 valid 이고, SPF를 고칠 문제는 아니다. Confirm email 은 끄지 않는다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/signup-delivery.test.ts`. `npx tsx tests/external-artist-onboarding-merge.test.ts`. 한메일로 가입을 다시 시도하지는 않았다. 다시 보내면 Daum 차단이 한 건 더 쌓인다.
+
 ## 2026-12-02 — 셀렉션 정렬에 제목을 겹쳐 적용
 
 > **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.

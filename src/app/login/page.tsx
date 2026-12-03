@@ -31,6 +31,10 @@ import { useOAuthReturnNotice } from "@/lib/auth/useOAuthReturnNotice";
 import { signInWithOAuthProvider } from "@/lib/supabase/oauth";
 import { routeByAuthState, safeNextPath } from "@/lib/identity/routing";
 import { isSignupV2Enabled } from "@/lib/featureFlags/signupV2";
+import {
+  isSignupMailRejectCode,
+  type SignupMailRejectCode,
+} from "@/lib/email/signupDelivery";
 
 const EMAIL_COOLDOWN_SEC = 30;
 const RATE_LIMIT_PATTERNS = ["rate limit", "too many", "exceeded", "429", "email sending"];
@@ -66,6 +70,7 @@ function LoginInner() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const [deliveryProblem, setDeliveryProblem] = useState<SignupMailRejectCode | null>(null);
 
   const [passwordlessOpen, setPasswordlessOpen] = useState(false);
   const [passwordlessSent, setPasswordlessSent] = useState(false);
@@ -121,18 +126,23 @@ function LoginInner() {
     setLoading(true);
     setError(null);
     const { error: err } = await signInWithPassword(email.trim(), password);
-    setLoading(false);
     if (err) {
       if (isUnconfirmedAuthError(err)) {
+        const delivery = await deliverSignupConfirmation(email.trim(), nextPath);
+        setDeliveryProblem(
+          isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+        );
         setUnconfirmed(true);
         setError(null);
-        void deliverSignupConfirmation(email.trim(), nextPath);
+        setLoading(false);
         return;
       }
+      setLoading(false);
       setUnconfirmed(false);
       setError(err.message);
       return;
     }
+    setLoading(false);
     goToCallback();
   }
 
@@ -287,6 +297,11 @@ function LoginInner() {
           email={email}
           password={password}
           nextPath={nextPath}
+          deliveryProblem={deliveryProblem}
+          onChangeEmail={() => {
+            setDeliveryProblem(null);
+            setUnconfirmed(false);
+          }}
           onConfirmed={() => goToCallback()}
         />
       ) : null}

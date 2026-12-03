@@ -61,6 +61,10 @@ import {
   getMyAuthState,
   isUnconfirmedAuthError,
 } from "@/lib/supabase/auth";
+import {
+  isSignupMailRejectCode,
+  type SignupMailRejectCode,
+} from "@/lib/email/signupDelivery";
 import { routeByAuthState } from "@/lib/identity/routing";
 import {
   fetchSignupEmailStep,
@@ -152,6 +156,9 @@ export function SignupStep3Profile({ api }: { api: SignupStepApi }) {
   });
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
+  const [deliveryProblem, setDeliveryProblem] = useState<SignupMailRejectCode | null>(
+    null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const usernameSeqRef = useRef(0);
@@ -376,20 +383,27 @@ export function SignupStep3Profile({ api }: { api: SignupStepApi }) {
         return;
       }
       if (isUnconfirmedAuthError(loginErr)) {
+        const delivery = await deliverSignupConfirmation(api.state.email, api.nextPath);
+        setDeliveryProblem(
+          isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+        );
         setSubmitting(false);
         setAwaitingConfirmation(true);
-        void deliverSignupConfirmation(api.state.email, api.nextPath);
         return;
       }
       const again = await fetchSignupEmailStep(api.state.email);
-      setSubmitting(false);
       if (again.checked && again.action === "continue") {
         // Invited or otherwise unfinished: keep this account and finish
         // by email instead of telling them they must log in.
+        const delivery = await deliverSignupConfirmation(api.state.email, api.nextPath);
+        setDeliveryProblem(
+          isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+        );
+        setSubmitting(false);
         setAwaitingConfirmation(true);
-        void deliverSignupConfirmation(api.state.email, api.nextPath);
         return;
       }
+      setSubmitting(false);
       if (again.action === "login") {
         api.clearDraft();
         router.replace(loginUrlForFinishedSignup(api.state.email, api.nextPath));
@@ -402,9 +416,12 @@ export function SignupStep3Profile({ api }: { api: SignupStepApi }) {
 
     // Email-confirmation mode: show the "check your email" state.
     if (data?.user && !data?.session) {
+      const delivery = await deliverSignupConfirmation(api.state.email, api.nextPath);
+      setDeliveryProblem(
+        isSignupMailRejectCode(delivery.error?.code) ? delivery.error.code : null,
+      );
       setSubmitting(false);
       setAwaitingConfirmation(true);
-      void deliverSignupConfirmation(api.state.email, api.nextPath);
       return;
     }
 
@@ -657,6 +674,12 @@ export function SignupStep3Profile({ api }: { api: SignupStepApi }) {
           email={api.state.email}
           password={api.state.password}
           nextPath={api.nextPath}
+          deliveryProblem={deliveryProblem}
+          onChangeEmail={() => {
+            setDeliveryProblem(null);
+            setAwaitingConfirmation(false);
+            api.goToStep(1);
+          }}
           onConfirmed={(userId) => {
             const derivedRole: SignupV2MainRole | undefined = mainRole || undefined;
             const rolesToWrite: SignupV2MainRole[] = [];

@@ -1,6 +1,10 @@
 import { supabase } from "./client";
 import { forgetFeedSessionCache } from "@/lib/feed/scrollRestore";
 import { isIrDemo } from "@/lib/irDemo/config";
+import {
+  isSignupMailRejectCode,
+  type SignupMailRejectCode,
+} from "@/lib/email/signupDelivery";
 
 /** Returns the canonical app origin (NEXT_PUBLIC_APP_URL) for auth redirect URLs.
  *  Falls back to window.location.origin only in local dev (no env set).
@@ -85,25 +89,42 @@ export function isUnconfirmedAuthError(error: { message?: string } | null | unde
   return message.includes("email not confirmed") || message.includes("email_not_confirmed");
 }
 
+export type SignupConfirmationError = {
+  message: string;
+  code?: SignupMailRejectCode | "send_failed";
+};
+
 /**
  * Deliver the activation link. Prefers the SendGrid route (same path as
  * gallery invites). Falls back to Supabase's own resend when that route
  * isn't configured.
+ *
+ * A receiving-server refusal (Daum 554, or a mailbox that does not exist)
+ * must not fall through to another send. That second copy is refused the
+ * same way.
  */
-export async function deliverSignupConfirmation(email: string, nextPath?: string | null) {
+export async function deliverSignupConfirmation(
+  email: string,
+  nextPath?: string | null,
+): Promise<{ error: SignupConfirmationError | null }> {
   const trimmed = email.trim();
   try {
     const res = await fetch("/api/auth/signup-link", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-      email: trimmed,
-      next: nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
-        ? nextPath
-        : null,
-    }),
+        email: trimmed,
+        next:
+          nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+            ? nextPath
+            : null,
+      }),
     });
     if (res.ok) return { error: null };
+    const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    if (isSignupMailRejectCode(body?.error)) {
+      return { error: { message: body.error, code: body.error } };
+    }
   } catch {
     /* fall through to Supabase resend */
   }
@@ -111,11 +132,15 @@ export async function deliverSignupConfirmation(email: string, nextPath?: string
   const emailRedirectTo = nextPath
     ? `${base}?next=${encodeURIComponent(nextPath)}`
     : base;
-  return supabase.auth.resend({
+  const sent = await supabase.auth.resend({
     type: "signup",
     email: trimmed,
     options: { emailRedirectTo },
   });
+  if (sent.error) {
+    return { error: { message: sent.error.message, code: "send_failed" } };
+  }
+  return { error: null };
 }
 
 export async function sendPasswordReset(email: string) {

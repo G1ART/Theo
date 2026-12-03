@@ -7,6 +7,10 @@ import {
   isUnconfirmedAuthError,
   signInWithPassword,
 } from "@/lib/supabase/auth";
+import {
+  isSignupMailRejectCode,
+  type SignupMailRejectCode,
+} from "@/lib/email/signupDelivery";
 import { useT } from "@/lib/i18n/useT";
 import { BodyPortal } from "@/components/ui/BodyPortal";
 import { layer } from "@/lib/ui/layers";
@@ -24,6 +28,7 @@ export function EmailConfirmWait({
   nextPath,
   onConfirmed,
   onChangeEmail,
+  deliveryProblem = null,
 }: {
   email: string;
   password: string;
@@ -31,11 +36,17 @@ export function EmailConfirmWait({
   onConfirmed: (userId: string) => void;
   /** Lets the person leave the wait and edit the address. */
   onChangeEmail?: () => void;
+  /**
+   * The receiving server already refused this address. Showing
+   * "check your inbox" would keep them waiting for mail that will not arrive.
+   */
+  deliveryProblem?: SignupMailRejectCode | null;
 }) {
   const { t } = useT();
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [stillWaiting, setStillWaiting] = useState(false);
+  const [problem, setProblem] = useState<SignupMailRejectCode | null>(deliveryProblem);
   const done = useRef(false);
   const busy = useRef(false);
   const onConfirmedRef = useRef(onConfirmed);
@@ -122,19 +133,33 @@ export function EmailConfirmWait({
         <h2 id="email-verify-title" className="text-lg font-semibold text-zinc-900">
           {t("onboarding.verify.title")}
         </h2>
-        <p className="mt-1 text-sm text-zinc-500">{t("onboarding.verify.inbox")}</p>
-        <p className="mt-8 text-sm leading-relaxed text-zinc-700">
-          {sentParts.length === 2 ? (
-            <>
-              {sentParts[0]}
-              <span className="underline underline-offset-2">{shownEmail}</span>
-              {sentParts[1]}
-            </>
-          ) : (
-            sentTemplate.replace("{email}", shownEmail)
-          )}
+        <p className="mt-1 text-sm text-zinc-500">
+          {problem ? t("onboarding.verify.rejectedInbox") : t("onboarding.verify.inbox")}
         </p>
-        <p className="mt-6 text-sm text-zinc-800">{t("onboarding.verify.open")}</p>
+        {problem ? (
+          <p role="alert" className="mt-8 text-sm leading-relaxed text-red-600">
+            {t(
+              problem === "mailbox_missing"
+                ? "onboarding.verify.missing"
+                : "onboarding.verify.blocked",
+            )}
+          </p>
+        ) : (
+          <p className="mt-8 text-sm leading-relaxed text-zinc-700">
+            {sentParts.length === 2 ? (
+              <>
+                {sentParts[0]}
+                <span className="underline underline-offset-2">{shownEmail}</span>
+                {sentParts[1]}
+              </>
+            ) : (
+              sentTemplate.replace("{email}", shownEmail)
+            )}
+          </p>
+        )}
+        {problem ? null : (
+          <p className="mt-6 text-sm text-zinc-800">{t("onboarding.verify.open")}</p>
+        )}
         <div className="mt-8 flex items-center justify-center gap-8 text-sm text-zinc-700">
           <button
             type="button"
@@ -144,6 +169,12 @@ export function EmailConfirmWait({
               setNote(null);
               void deliverSignupConfirmation(email.trim(), nextPath).then((res) => {
                 setSending(false);
+                if (isSignupMailRejectCode(res.error?.code)) {
+                  setProblem(res.error.code);
+                  setNote(null);
+                  return;
+                }
+                if (!res.error) setProblem(null);
                 setNote(
                   res.error
                     ? t("onboarding.verify.resendFailed")

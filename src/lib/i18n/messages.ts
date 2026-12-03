@@ -2497,6 +2497,11 @@ export const messages = {
     "onboarding.verify.resending": "Sending…",
     "onboarding.verify.resent": "Sent again. Use the newest email.",
     "onboarding.verify.resendFailed": "We couldn't send it just now. Wait a moment and try again.",
+    "onboarding.verify.rejectedInbox": "This address cannot receive the verification email",
+    "onboarding.verify.blocked":
+      "The receiving server rejected this message, so it will not arrive. Hanmail and Daum are blocking the sending server. Use a Naver or Gmail address.",
+    "onboarding.verify.missing":
+      "Mail cannot be delivered to this address. It may not exist, or the mailbox cannot receive mail. Check the address and use another one.",
     "onboarding.verify.verify": "Verify",
     "onboarding.verify.notYet": "Not verified yet. Check your email.",
     "banner.randomIdTitle": "You're using a temporary ID",
@@ -7729,6 +7734,11 @@ export const messages = {
     "onboarding.verify.resending": "보내는 중…",
     "onboarding.verify.resent": "다시 보냈습니다. 가장 최근 메일을 사용해 주세요.",
     "onboarding.verify.resendFailed": "지금은 보내지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "onboarding.verify.rejectedInbox": "이 주소로는 인증 메일이 도착하지 않습니다",
+    "onboarding.verify.blocked":
+      "받는 메일 서버가 이 메일을 거절해서 도착하지 않습니다. 한메일·다음은 지금 발송 서버를 막고 있습니다. 네이버나 지메일 주소로 가입해 주세요.",
+    "onboarding.verify.missing":
+      "이 주소로는 메일을 넣을 수 없습니다. 주소가 없거나 메일을 받을 수 없는 상태입니다. 주소를 확인하고 다른 주소를 써 주세요.",
     "onboarding.verify.verify": "확인",
     "onboarding.verify.notYet": "아직 인증되지 않았어요. 이메일을 확인해 주세요.",
     "banner.randomIdTitle": "임시 아이디를 사용 중입니다",

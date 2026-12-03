@@ -3,7 +3,18 @@ import { isIrDemo } from "@/lib/irDemo/config";
 import { getServiceClient } from "@/lib/supabase/serviceClient";
 import { appOrigin } from "@/lib/appOrigin";
 import { renderTheoEmail, theoEmailButton } from "@/lib/email/theoEmail";
+import {
+  classifySuppressionReason,
+  isSignupMailRejectCode,
+  shouldWatchSignupDelivery,
+  type SignupMailRejectCode,
+} from "@/lib/email/signupDelivery";
 import { safeNextPath } from "@/lib/identity/routing";
+
+export const maxDuration = 20;
+
+const WATCH_MS = 6000;
+const WATCH_STEP_MS = 800;
 
 /**
  * Send the account-activation link through SendGrid.
@@ -30,6 +41,64 @@ function parseFromHeader(raw: string) {
     return { email, name };
   }
   return { email: trimmed, name: undefined as string | undefined };
+}
+
+/**
+ * SendGrid records a block or bounce only after the receiving server
+ * answers. Daum's 554 and Naver's 550 land a few seconds after the
+ * Supabase SMTP attempt that signup already made.
+ */
+type SuppressionLookup = {
+  reject: SignupMailRejectCode | null;
+  /** False when SendGrid could not be asked. Callers must not spin on that. */
+  reachable: boolean;
+};
+
+async function suppressionReject(
+  apiKey: string,
+  email: string,
+): Promise<SuppressionLookup> {
+  let missing = false;
+  let blocked = false;
+  for (const kind of ["blocks", "bounces"] as const) {
+    let resp: Response;
+    try {
+      resp = await fetch(
+        `https://api.sendgrid.com/v3/suppression/${kind}/${encodeURIComponent(email)}`,
+        { headers: { Authorization: `Bearer ${apiKey}` } },
+      );
+    } catch {
+      return { reject: null, reachable: false };
+    }
+    if (resp.status === 404) continue;
+    if (!resp.ok) return { reject: null, reachable: false };
+    const body = (await resp.json().catch(() => null)) as unknown;
+    const rows = Array.isArray(body) ? body : body && typeof body === "object" ? [body] : [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const status = "status" in row && row.status != null ? String(row.status) : "";
+      const reason = "reason" in row && row.reason != null ? String(row.reason) : "";
+      if (!status && !reason) continue;
+      const code = classifySuppressionReason(status, reason);
+      if (code === "mailbox_missing") missing = true;
+      else blocked = true;
+    }
+  }
+  const reject = missing ? "mailbox_missing" : blocked ? "mailbox_blocked" : null;
+  return { reject, reachable: true };
+}
+
+async function watchSuppression(
+  apiKey: string,
+  email: string,
+): Promise<SignupMailRejectCode | null> {
+  const deadline = Date.now() + WATCH_MS;
+  for (;;) {
+    const found = await suppressionReject(apiKey, email);
+    if (!found.reachable || found.reject) return found.reject;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, WATCH_STEP_MS));
+  }
 }
 
 function activationHtml(link: string) {
@@ -85,6 +154,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "link_failed" }, { status: 502 });
     }
 
+    // Signup already asked Supabase SMTP (also SendGrid) to deliver the
+    // confirmation. If that attempt was refused, a second copy is refused
+    // the same way and only adds another block.
+    const looked = await suppressionReject(apiKey, email);
+    let rejected = looked.reject;
+    if (!rejected && looked.reachable && shouldWatchSignupDelivery(email)) {
+      rejected = await watchSuppression(apiKey, email);
+    }
+    if (isSignupMailRejectCode(rejected)) {
+      return NextResponse.json({ error: rejected }, { status: 409 });
+    }
+
     const from = parseFromHeader(fromRaw);
     const resp = await fetch("https://api.sendgrid.com/v3/mail/send", {
       method: "POST",
@@ -100,12 +181,21 @@ export async function POST(req: Request) {
           },
         ],
         from: from.name ? { email: from.email, name: from.name } : { email: from.email },
+        // Click tracking rewrites the one-time verify URL. Leave it intact.
+        tracking_settings: {
+          click_tracking: { enable: false, enable_text: false },
+          open_tracking: { enable: false },
+        },
         content: [{ type: "text/html", value: activationHtml(link) }],
       }),
     });
     if (!resp.ok) {
       const text = await resp.text();
-      console.error("signup-link SendGrid error", resp.status, text);
+      console.error(
+        "signup-link SendGrid error",
+        resp.status,
+        text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]"),
+      );
       return NextResponse.json({ error: "send_failed" }, { status: 502 });
     }
     return NextResponse.json({ ok: true });
