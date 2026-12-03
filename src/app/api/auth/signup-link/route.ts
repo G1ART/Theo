@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isIrDemo } from "@/lib/irDemo/config";
 import { getServiceClient } from "@/lib/supabase/serviceClient";
 import { appOrigin } from "@/lib/appOrigin";
+import { ACCOUNT_MAIL_FROM } from "@/lib/email/accountFrom";
 import { renderTheoEmail, theoEmailButton } from "@/lib/email/theoEmail";
 import {
   classifySuppressionReason,
@@ -31,17 +32,6 @@ const WATCH_STEP_MS = 800;
  */
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function parseFromHeader(raw: string) {
-  const trimmed = raw.trim();
-  const match = trimmed.match(/^(.*)<(.+@.+)>$/);
-  if (match) {
-    const name = match[1].trim().replace(/^"|"$/g, "") || undefined;
-    const email = match[2].trim();
-    return { email, name };
-  }
-  return { email: trimmed, name: undefined as string | undefined };
-}
 
 /**
  * SendGrid records a block or bounce only after the receiving server
@@ -130,8 +120,7 @@ export async function POST(req: Request) {
 
     const admin = getServiceClient();
     const apiKey = process.env.SENDGRID_API_KEY;
-    const fromRaw = process.env.INVITE_FROM_EMAIL;
-    if (!admin || !apiKey || !fromRaw) {
+    if (!admin || !apiKey) {
       return NextResponse.json({ error: "email_unconfigured" }, { status: 503 });
     }
 
@@ -166,7 +155,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: rejected }, { status: 409 });
     }
 
-    const from = parseFromHeader(fromRaw);
     const resp = await fetch("https://api.sendgrid.com/v3/mail/send", {
       method: "POST",
       headers: {
@@ -180,7 +168,7 @@ export async function POST(req: Request) {
             subject: "Activate your Theo account / Theo 계정을 활성화해 주세요",
           },
         ],
-        from: from.name ? { email: from.email, name: from.name } : { email: from.email },
+        from: { email: ACCOUNT_MAIL_FROM.email, name: ACCOUNT_MAIL_FROM.name },
         // Click tracking rewrites the one-time verify URL. Leave it intact.
         tracking_settings: {
           click_tracking: { enable: false, enable_text: false },

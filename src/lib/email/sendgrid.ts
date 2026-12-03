@@ -1,23 +1,14 @@
+import { ACCOUNT_MAIL_FROM } from "./accountFrom";
+
 export type SendgridSendResult =
   | { ok: true; messageId: string | null }
   | { ok: false; unconfigured: true }
   | { ok: false; unconfigured: false; status: number };
 
-function parseFromHeader(raw: string) {
-  const trimmed = raw.trim();
-  const match = trimmed.match(/^(.*)<(.+@.+)>$/);
-  if (match) {
-    const name = match[1].trim().replace(/^"|"$/g, "") || undefined;
-    const email = match[2].trim();
-    return { email, name };
-  }
-  return { email: trimmed, name: undefined as string | undefined };
-}
-
 /**
- * Send one HTML message through SendGrid.
- * Missing SENDGRID_API_KEY or INVITE_FROM_EMAIL is a hard failure:
- * callers must not tell the user the mail went out.
+ * Send one HTML invite through SendGrid.
+ * Missing SENDGRID_API_KEY is a hard failure: callers must not tell
+ * the user the mail went out. The from identity is the account sender.
  */
 export async function sendTheoHtmlEmail(args: {
   toEmail: string;
@@ -25,10 +16,8 @@ export async function sendTheoHtmlEmail(args: {
   html: string;
 }): Promise<SendgridSendResult> {
   const apiKey = process.env.SENDGRID_API_KEY?.trim();
-  const fromRaw = process.env.INVITE_FROM_EMAIL?.trim();
-  if (!apiKey || !fromRaw) return { ok: false, unconfigured: true };
+  if (!apiKey) return { ok: false, unconfigured: true };
 
-  const from = parseFromHeader(fromRaw);
   const resp = await fetch("https://api.sendgrid.com/v3/mail/send", {
     method: "POST",
     headers: {
@@ -37,7 +26,7 @@ export async function sendTheoHtmlEmail(args: {
     },
     body: JSON.stringify({
       personalizations: [{ to: [{ email: args.toEmail }], subject: args.subject }],
-      from: from.name ? { email: from.email, name: from.name } : { email: from.email },
+      from: { email: ACCOUNT_MAIL_FROM.email, name: ACCOUNT_MAIL_FROM.name },
       content: [{ type: "text/html", value: args.html }],
     }),
   });

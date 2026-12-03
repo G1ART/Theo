@@ -13,7 +13,7 @@
   - (optional) NEXT_PUBLIC_KRW_TO_USD_RATE
   - (optional) `NEXT_PUBLIC_DIAGNOSTICS=1` — enables `/my/diagnostics` in production (otherwise dev-only). Uses `beta_analytics_events` (apply `p0_beta_hardening_wave1.sql`).
   - `NEXT_PUBLIC_SIGNUP_V2` — Signup v2 wizard feature flag (2026-08-20). 초기값 `false`. `true` 로 두면 `/signup` 신규 마법사 + 리디자인된 로그인 화면이 노출된다. Phase 6 롤아웃 시 10% → 100% 램프 예정. 상세는 `docs/SIGNUP_REDESIGN_SPEC.md` §6/§11.
-  - 초대 메일 사용 시: SENDGRID_API_KEY, INVITE_FROM_EMAIL
+  - 메일: SENDGRID_API_KEY. 가입 확인·활성화·초대 메일의 발신자는 코드의 `THEO <theo@g-1.art>` 이다. INVITE_FROM_EMAIL 은 가격 문의·프로필 관심 알림의 발신자만 정한다.
   - AI: `OPENAI_API_KEY` (서버 전용). `OPENAI_MODEL` 은 비워 두면 코드 기본값 `gpt-6.1-sol`. `gpt-4o` / `gpt-4o-mini` / `gpt-4.1-mini` / `gpt-4.1-nano` / `gpt-6-astra` / `gpt-5.6-sol` / `gpt-5.6` 로 박혀 있으면 코드가 무시하고 `gpt-6.1-sol` 을 쓴다. 그 목록에 없는 다른 모델 ID가 들어 있으면 그 값이 이긴다. `AI_USER_DAILY_SOFT_CAP` 은 읽지 않는다. 계정당 하루 30회 한도는 없다.
   - (optional) `PHOTOROOM_API_KEY` — Theo Image Enhance (Beta) 의 "Object" 파이프라인 + Display Simulation Phase 2 의 Track 2 (`/api/ai/artwork-cutout-alpha`, 투명 PNG cutout). 서버 전용 (NEXT_PUBLIC_ prefix 붙이지 말 것). 미설정 시 Object 모드는 `provider_unauthorized` fallback 을 반환하고, Track 2 cutout 라우트는 501 을 반환한다. Track 1 (무료 Vision bbox 크롭) 은 영향 없음.
   - `NEXT_PUBLIC_PHOTOROOM_ENABLED` — Space Editor 의 "고급 배경 분리 (Pro)" 버튼 노출 여부. 초기값 `false` (버튼 완전히 숨김). `PHOTOROOM_API_KEY` 를 서버에 설정한 다음에만 `true` 로 뒤집는다. false 인데 true 로 두면 UI 는 뜨지만 클릭 시 501 토스트만 뜨므로 사용자가 "기능 고장" 으로 오인함. 두 환경변수는 항상 함께 뒤집는다.
@@ -69,9 +69,10 @@
 - **IR_DEMO_ASSET_ORIGIN** — 프로덕션 Storage origin `https://sgufonscldvdwfgzltfw.supabase.co` (읽기 전용 폴백)
 - Preview의 **NEXT_PUBLIC_SUPABASE_URL** / **NEXT_PUBLIC_SUPABASE_ANON_KEY** / **SUPABASE_SERVICE_ROLE_KEY** 는 클론 브랜치 값. `SENDGRID_API_KEY` 는 데모 Preview에 넣지 않음.
 
-  초대 메일(위임·아티스트 초대)을 쓰는 경우 추가:
-- **SENDGRID_API_KEY**
-- **INVITE_FROM_EMAIL** (예: `Theo <noreply@withtheo.art>`)
+  메일을 쓰는 경우 추가:
+- **SENDGRID_API_KEY** — 가입 활성화, 작가·위임 초대, 가격 문의·프로필 관심 알림이 이 키로 나간다.
+- 가입 확인·활성화·비밀번호 재설정·이메일 변경·초대 메일의 발신자는 환경 변수가 아니다. 앱이 직접 보내는 활성화·초대는 `src/lib/email/accountFrom.ts` 의 `THEO <theo@g-1.art>` 이고, Supabase Auth 메일은 Dashboard → Authentication → Emails → SMTP Settings 의 Sender name `THEO`, Sender email `theo@g-1.art` 이다. Host `smtp.sendgrid.net`, Port `587`, Username `apikey` 는 그대로다. Confirm email 은 끄지 않는다.
+- **INVITE_FROM_EMAIL** (예: `Theo <noreply@withtheo.art>`) — 가격 문의·프로필 관심 알림의 발신자만. 계정 메일에는 쓰이지 않는다.
 
   Theo Image Enhance (Beta, 2026-08-05) — "Object" 파이프라인 사용 시:
 - **PHOTOROOM_API_KEY** — [Photoroom SDK](https://sdk.photoroom.com) 의 세그멘테이션 API 키. 서버 전용(Server-side Only). `NEXT_PUBLIC_` prefix 붙이면 안 된다. 두 곳에서 사용된다: (1) Theo Image Enhance (Beta) Object 파이프라인, (2) Display Simulation Phase 2 — Track 2 (`/api/ai/artwork-cutout-alpha`) 로 시뮬레이션용 투명 PNG cutout 을 생성. 미설정 시 (1) Object 모드는 `provider_unauthorized` fallback 을 반환하고 flat 파이프라인만 동작, (2) Track 2 cutout 라우트는 HTTP 501 로 응답한다 (Track 1 무료 Vision bbox 크롭은 계속 작동).

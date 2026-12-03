@@ -59,5 +59,20 @@ const watch = route.indexOf("watchSuppression");
 const send = route.indexOf("https://api.sendgrid.com/v3/mail/send");
 assert.ok(watch > 0 && send > watch, "refusal is checked before a second copy is sent");
 assert.match(route, /click_tracking: \{ enable: false/);
+assert.match(route, /ACCOUNT_MAIL_FROM/);
+assert.equal(route.includes("INVITE_FROM_EMAIL"), false);
+
+const accountFrom = readFileSync("src/lib/email/accountFrom.ts", "utf8");
+assert.match(accountFrom, /name: "THEO"/);
+assert.match(accountFrom, /email: "theo@g-1\.art"/);
+
+const inviteSender = readFileSync("src/lib/email/sendgrid.ts", "utf8");
+assert.match(inviteSender, /ACCOUNT_MAIL_FROM/);
+assert.equal(inviteSender.includes("process.env.INVITE_FROM_EMAIL"), false);
+
+const priceNotice = readFileSync("src/app/api/price-inquiry-artist-email/route.ts", "utf8");
+const interestNotice = readFileSync("src/app/api/artist-profile-interest-email/route.ts", "utf8");
+assert.match(priceNotice, /INVITE_FROM_EMAIL/);
+assert.match(interestNotice, /INVITE_FROM_EMAIL/);
 
 console.log("signup-delivery: ok");

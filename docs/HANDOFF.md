@@ -2,6 +2,23 @@
 
 Last updated: 2026-12-02
 
+## 2026-12-02 — 인증 메일 발신자를 THEO theo@g-1.art로 통일
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·값 변경 없음.** `INVITE_FROM_EMAIL` 의 의미만 좁아졌다. 가입 확인·활성화·초대는 더 이상 이 값을 발신자로 쓰지 않는다. 가격 문의·프로필 관심 알림만 그대로 쓴다. Vercel 값을 바꿀 필요는 없다. 시크릿은 없다.
+
+- 슬랙에 같이 보이던 두 통은 다른 시스템이다. `Activate your Theo account` 는 앱이 SendGrid로 보내는 활성화 메일(`POST /api/auth/signup-link`)이고, 발신 표시가 Abstract Invites 였다. `Confirm Your Signup` 은 Supabase Auth가 가입 때 SMTP로 보내는 확인 메일이고, 발신 표시가 G1.ART 였다. 본문은 이미 Theo를 설명한다.
+- 계정 확인에 해당하는 발신자를 표시 이름 `THEO`, 주소 `theo@g-1.art` 로 맞췄다. 앱이 보내는 활성화 메일과 작가·위임 초대가 여기 들어간다. Supabase Auth의 가입 확인, 매직 링크, 비밀번호 재설정, 이메일 변경, 초대도 같은 발신자다.
+- Supabase SMTP는 관리 API로 바꿨다. Sender name `THEO`, Sender email `theo@g-1.art`. Host `smtp.sendgrid.net`, Port `587`, Username `apikey`, 비밀번호는 그대로다. `mailer_autoconfirm` 은 false 이고 이메일 가입은 켜 둔 채다. 유저를 임의 인증하지 않았다.
+- SendGrid 도메인 인증 `g-1.art` / `em999` 가 valid 이다. 샌드박스 발송(실제 수신 없음)이 새 주소를 받아들였다. Single Sender를 따로 만들 필요는 없다.
+- 템플릿 본문은 그대로다. 제목도 브랜드 문구가 아니라 기존 값을 뒀다. Confirm signup `Confirm Your Signup`, Invite `You have been invited`, Magic link `Your Magic Link`, Reset password `Reset Your Password`, Change email `Confirm Email Change`.
+- 가격 문의·프로필 관심 알림은 계정 확인이 아니라서 발신자를 바꾸지 않았다. 한메일 반송 확인(c9aa25d)과 가입 흐름은 그대로다.
+
+**대표님이 바꿔야 할 화면은 없다.**
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/signup-delivery.test.ts`. `npx tsx tests/theo-email.test.ts`. 관리 API로 SMTP 발신자를 다시 읽어 이름과 주소가 바뀐 것을 확인했다. 실제 가입 메일은 보내지 않았다.
+
 ## 2026-12-02 — 한메일 인증 메일이 Daum에서 554로 거절되던 가입
 
 > **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
