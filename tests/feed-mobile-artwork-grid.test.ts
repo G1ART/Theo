@@ -207,11 +207,17 @@ const exhibition = between(walk, "function ExhibitionCard", "function Exhibition
 assert.equal(exhibition.includes("WALK_ARTWORK"), false);
 assert.ok(
   exhibition.includes(
-    'className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(140px,200px)_minmax(0,1fr)]"'
+    'className="grid grid-cols-1 gap-4 sm:grid-cols-[auto_minmax(0,1fr)]"'
   )
 );
 assert.ok(exhibition.includes(".slice(0, 6)"));
 assert.equal(exhibition.includes("FEED_BLOCK_MOBILE_COUNT"), false);
+assert.ok(exhibition.includes("<FittedExhibitionImage"));
+assert.equal(exhibition.includes("SquareImage"), false);
+assert.equal(exhibition.includes("bg-zinc-100"), false);
+assert.equal(exhibition.includes("aspect-square"), false);
+assert.equal(exhibition.includes("object-contain"), false);
+assert.equal(exhibition.includes("object-cover"), false);
 
 const network = between(walk, "function Network", "function CreditPill");
 assert.equal(network.includes("WALK_ARTWORK"), false);

@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArtworkSizeCapsule } from "@/components/artwork/ArtworkSizeCapsule";
+import { FittedExhibitionImage } from "@/components/exhibitions/FittedExhibitionImage";
 import { FollowButton } from "@/components/FollowButton";
 import { setArtworkBack } from "@/lib/artworkBack";
 import { setExhibitionBack } from "@/lib/exhibitionBack";
@@ -346,6 +347,7 @@ function ExhibitionCard({
   warm?: boolean;
 }) {
   const { t } = useT();
+  const pinned = usePinnedEager(warm);
   const src = exhibition.coverPath ? getArtworkImageUrl(exhibition.coverPath, "thumb") : null;
   const start = dotDate(exhibition.startDate);
   const end = dotDate(exhibition.endDate);
@@ -358,14 +360,18 @@ function ExhibitionCard({
     </>
   );
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(140px,200px)_minmax(0,1fr)]">
-      <Link
-        href={`/e/${exhibition.id}`}
-        onClick={() => setExhibitionBack()}
-        className="block focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300"
-      >
-        <SquareImage src={src} alt="" sizes="200px" priority={eager} warm={warm} />
-      </Link>
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-[auto_minmax(0,1fr)]">
+      {src ? (
+        <Link
+          href={`/e/${exhibition.id}`}
+          onClick={() => setExhibitionBack()}
+          className="block w-full focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300 sm:w-max sm:max-w-[200px] sm:self-start"
+        >
+          <FittedExhibitionImage src={src} alt="" fitDesktopSlot priority={eager} eager={pinned} />
+        </Link>
+      ) : (
+        <div aria-hidden className="hidden sm:block" />
+      )}
       <div className="flex min-w-0 flex-col">
         <div className="flex min-w-0 flex-1 flex-col md:flex-row md:items-start md:gap-5">
           <div className={works.length > 0 ? "min-w-0 md:max-w-[16rem] md:shrink-0" : "min-w-0"}>
