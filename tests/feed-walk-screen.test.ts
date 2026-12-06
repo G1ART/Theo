@@ -3,18 +3,25 @@ import { feedWalkBootPlan, feedWalkBootScript } from "../src/lib/feed/walk/boot"
 import { feedWalkLane, normalizeFeedTab } from "../src/lib/feed/feedTab";
 import {
   appendWalkModules,
+  modulesMountedFromPage,
   nextWalkBatchAction,
+  pageAttachOffscreen,
   pagesStillBelowFold,
   shouldPrefetchWalkPage,
   startsNewWalkRequest,
+  walkBelowTargetPx,
   walkCursorAfterAttach,
   walkCursorToRequest,
   walkFollowupCursor,
+  walkIsDesktop,
   walkLoadingCopyVisible,
   walkModuleImageWarm,
   walkNextBatchLeadPx,
   walkPagesAhead,
   walkSentinelRootMargin,
+  WALK_DESKTOP_MIN_PX,
+  WALK_DESKTOP_PREFETCH_PAGES,
+  WALK_MAX_INFLIGHT,
   WALK_PAGE_RETRY_MS,
   WALK_PREFETCH_PAGES,
 } from "../src/lib/feed/walk/paging";
@@ -454,5 +461,92 @@ assert.equal(walkModuleImageWarm(0, 2), true);
 assert.equal(walkModuleImageWarm(0, 8), false);
 assert.equal(walkModuleImageWarm(2, 8), true);
 assert.equal(walkModuleImageWarm(7, 8), true);
+
+// Desktop keeps three screens of feed below the viewport and three pages
+// ahead. A phone still stops at two. The received page is mounted whole:
+// there is no branch that publishes only the next two or three modules.
+assert.equal(walkIsDesktop(WALK_DESKTOP_MIN_PX), true);
+assert.equal(walkIsDesktop(WALK_DESKTOP_MIN_PX - 1), false);
+assert.equal(WALK_DESKTOP_PREFETCH_PAGES, 3);
+assert.equal(WALK_MAX_INFLIGHT, 3);
+assert.equal(walkBelowTargetPx(viewport, 1280), viewport * 3);
+assert.equal(walkBelowTargetPx(viewport, 390), viewport * 2);
+assert.equal(walkSentinelRootMargin(viewport, 1280), "0px 0px 2400px 0px");
+assert.equal(pageAttachOffscreen(viewport * 2, viewport), true);
+assert.equal(pageAttachOffscreen(viewport * 2 - 1, viewport), false);
+assert.equal(shouldPrefetchWalkPage(2, 1280), true);
+assert.equal(shouldPrefetchWalkPage(3, 1280), false);
+assert.equal(shouldPrefetchWalkPage(2, 390), false);
+assert.equal(walkModuleImageWarm(0, 30, 1280), true);
+assert.equal(walkModuleImageWarm(12, 30, 1280), true);
+assert.equal(walkModuleImageWarm(0, 30, 390), false);
+assert.equal(walkModuleImageWarm(24, 30, 390), true);
+
+const desktop = {
+  hasDeferred: false,
+  cursor: "page-2" as string | null,
+  inflightCursor: null as string | null,
+  readyCursor: null as string | null,
+  busy: false,
+  holdingForPaint: false,
+  now: 5_000,
+  retryAfter: 0,
+  pagesAhead: 0,
+  width: 1280,
+  viewportHeight: viewport,
+  remainingBelowPx: viewport * 3 - 1,
+  fetchCursor: "page-2" as string | null,
+  inflightCount: 0,
+};
+assert.equal(nextWalkBatchAction(desktop).type, "fetch");
+assert.equal(nextWalkBatchAction({ ...desktop, readyCursor: "page-2", pagesAhead: 1 }).type, "append-ready");
+assert.equal(
+  nextWalkBatchAction({
+    ...desktop,
+    remainingBelowPx: viewport * 3,
+    pagesAhead: 2,
+    fetchCursor: "page-4",
+  }).type,
+  "fetch"
+);
+assert.equal(
+  nextWalkBatchAction({
+    ...desktop,
+    remainingBelowPx: viewport * 3,
+    pagesAhead: WALK_DESKTOP_PREFETCH_PAGES,
+    fetchCursor: "page-5",
+  }).type,
+  "wait"
+);
+assert.equal(startsNewWalkRequest(nextWalkBatchAction({ ...desktop, pagesAhead: 3, remainingBelowPx: viewport * 3, fetchCursor: "page-5" })), false);
+// A short tail still asks, even when three pages are already counted ahead.
+assert.equal(
+  nextWalkBatchAction({
+    ...desktop,
+    remainingBelowPx: viewport,
+    pagesAhead: 3,
+    fetchCursor: "page-5",
+  }).type,
+  "fetch"
+);
+assert.equal(nextWalkBatchAction({ ...desktop, inflightCursor: "page-2", inflightCount: 1 }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...desktop, inflightCount: WALK_MAX_INFLIGHT, fetchCursor: "page-9" }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...desktop, fetchCursor: null }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...desktop, hasDeferred: true, pagesAhead: 3, remainingBelowPx: viewport * 5 }).type, "append-deferred");
+// The phone cap is unchanged at the width just under the desktop breakpoint.
+assert.equal(nextWalkBatchAction({ ...ready, width: WALK_DESKTOP_MIN_PX - 1, pagesAhead: 2 }).type, "wait");
+
+for (const count of [2, 3, 6]) {
+  const page = Array.from({ length: count }, (_, index) => gallery(`desk-${count}-${index}`, 3));
+  const mounted = modulesMountedFromPage(page);
+  assert.equal(mounted.length, count);
+  assert.equal(mounted.length, page.length);
+  const joined = appendWalkModules([gallery("works", 4), exhibition("show")], mounted);
+  assert.equal(joined.length, 2 + count);
+  assert.deepEqual(
+    joined.map((module) => module.key),
+    ["works", "show", ...page.map((module) => module.key)]
+  );
+}
 
 console.log("feed-walk-screen: ok");

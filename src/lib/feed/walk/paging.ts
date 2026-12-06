@@ -2,31 +2,69 @@ import { keepVisibleModules } from "./content";
 import type { FeedModule } from "./types";
 
 /**
- * Server pages kept fetched beyond the fold.
- * The page after a single buffered one is opened too. A third stays closed.
+ * Mobile keeps two server pages ahead. Desktop may hold three.
+ * A fourth page is not opened. The cursor chain still answers one at a time.
  */
 export const WALK_PREFETCH_PAGES = 2;
+export const WALK_DESKTOP_PREFETCH_PAGES = 3;
+
+/** Requests open at once. The walk cursor is a chain, so this is a ceiling. */
+export const WALK_MAX_INFLIGHT = 3;
+
+/** `lg`. Below this the phone first screen stays as it is. */
+export const WALK_DESKTOP_MIN_PX = 1024;
 
 /**
  * Minimum lead, in viewports, between the fold and the mounted end.
- * Received modules are mounted past this lead instead of waiting there.
+ * A page is attached at the end of the list. On desktop that end is kept
+ * at least this far below the viewport once the tail exists.
  */
 export const WALK_NEXT_BATCH_SCREENS = 2;
+
+/**
+ * Desktop renders this many viewports of feed below the viewport.
+ * The next server page is fetched before the tail shrinks under it.
+ */
+export const WALK_DESKTOP_BELOW_SCREENS = 3;
 
 /** A failed page can be asked again after this, without touching the pages already shown. */
 export const WALK_PAGE_RETRY_MS = 1200;
 
-/** Tail of the mounted list. Thumbs in this window start when the batch is attached. */
+/** Tail of the mounted list on a phone. Thumbs in this window start when the batch is attached. */
 export const WALK_AHEAD_MODULE_COUNT = 6;
 
+export function walkIsDesktop(width: number): boolean {
+  return Number.isFinite(width) && width >= WALK_DESKTOP_MIN_PX;
+}
+
+function viewportPx(viewportHeight: number | undefined): number {
+  return Number.isFinite(viewportHeight) && (viewportHeight ?? 0) > 0 ? (viewportHeight as number) : 800;
+}
+
 export function walkNextBatchLeadPx(viewportHeight: number): number {
-  const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 800;
-  return Math.round(height * WALK_NEXT_BATCH_SCREENS);
+  return Math.round(viewportPx(viewportHeight) * WALK_NEXT_BATCH_SCREENS);
+}
+
+/** How much feed must already sit below the viewport. Desktop is three screens; a phone stays at two. */
+export function walkBelowTargetPx(viewportHeight: number, width: number): number {
+  const screens = walkIsDesktop(width) ? WALK_DESKTOP_BELOW_SCREENS : WALK_NEXT_BATCH_SCREENS;
+  return Math.round(viewportPx(viewportHeight) * screens);
+}
+
+/**
+ * The new page starts this far below the viewport, so the join is off-screen.
+ * A shorter tail is the opening fill: the whole page still mounts.
+ */
+export function pageAttachOffscreen(gapPx: number, viewportHeight: number): boolean {
+  return gapPx >= walkNextBatchLeadPx(viewportHeight);
 }
 
 /** Grow the observer downward. The top edge stays, so scrolling back does not fetch. */
-export function walkSentinelRootMargin(viewportHeight: number): string {
-  return `0px 0px ${walkNextBatchLeadPx(viewportHeight)}px 0px`;
+export function walkSentinelRootMargin(viewportHeight: number, width = 0): string {
+  const lead = walkIsDesktop(width)
+    ? walkBelowTargetPx(viewportHeight, width)
+    : walkNextBatchLeadPx(viewportHeight);
+  return `0px 0px ${lead}px 0px`;
 }
 
 /**
@@ -54,8 +92,12 @@ export function walkPagesAhead(mountedBelowFold: number, ready: number, inflight
   return Math.max(0, mountedBelowFold) + Math.max(0, ready) + Math.max(0, inflight);
 }
 
-export function shouldPrefetchWalkPage(pagesAhead: number): boolean {
-  return pagesAhead < WALK_PREFETCH_PAGES;
+export function walkPrefetchLimit(width: number): number {
+  return walkIsDesktop(width) ? WALK_DESKTOP_PREFETCH_PAGES : WALK_PREFETCH_PAGES;
+}
+
+export function shouldPrefetchWalkPage(pagesAhead: number, width = 0): boolean {
+  return pagesAhead < walkPrefetchLimit(width);
 }
 
 export type WalkBatchAction =
@@ -64,13 +106,7 @@ export type WalkBatchAction =
   | { type: "append-ready" }
   | { type: "fetch"; cursor: string };
 
-/**
- * Join everything already received, then open another server page only
- * while fewer than two sit ahead of the fold.
- *
- * Scroll position is not an input. A step never reveals a pair and waits.
- */
-export function nextWalkBatchAction(input: {
+export type WalkBatchInput = {
   hasDeferred: boolean;
   cursor: string | null;
   inflightCursor: string | null;
@@ -80,7 +116,22 @@ export function nextWalkBatchAction(input: {
   now: number;
   retryAfter: number;
   pagesAhead: number;
-}): WalkBatchAction {
+  /** Viewport width. Desktop behavior starts at 1024. Omitted means the phone path. */
+  width?: number;
+  viewportHeight?: number;
+  /** Pixels from the viewport bottom to the mounted end. Null means not measured yet. */
+  remainingBelowPx?: number | null;
+  inflightCount?: number;
+  /** Next cursor that is not already received. Null means there is nothing to ask for. */
+  fetchCursor?: string | null;
+};
+
+/**
+ * Phone path. Join everything already received, then open another server
+ * page only while fewer than two sit ahead of the fold.
+ * A step never reveals a pair and waits.
+ */
+function nextPhoneWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
   if (input.holdingForPaint || input.busy) return { type: "wait" };
   if (input.hasDeferred) return { type: "append-deferred" };
   if (input.cursor && input.readyCursor === input.cursor) return { type: "append-ready" };
@@ -90,6 +141,42 @@ export function nextWalkBatchAction(input: {
   const cursor = walkCursorToRequest(input.cursor, null, input.readyCursor);
   if (!cursor) return { type: "wait" };
   return { type: "fetch", cursor };
+}
+
+/**
+ * Desktop path.
+ *
+ * A later server page is often three modules, and each module is one
+ * bordered card row. Those rows are mounted whole, at the end of the list.
+ * Fetch the next page while the tail is under three viewports, and while
+ * fewer than three pages already sit past the two-screen lead. Do not open
+ * a fourth, and do not ask again for a page already in hand.
+ */
+function nextDesktopWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
+  if (input.holdingForPaint || input.busy) return { type: "wait" };
+  if (input.hasDeferred) return { type: "append-deferred" };
+  if (input.cursor && input.readyCursor === input.cursor) return { type: "append-ready" };
+  if (input.now < input.retryAfter) return { type: "wait" };
+
+  const width = input.width ?? WALK_DESKTOP_MIN_PX;
+  const gap = input.remainingBelowPx;
+  const needFill = gap == null || gap < walkBelowTargetPx(input.viewportHeight ?? 800, width);
+  const inflightCount = input.inflightCount ?? (input.inflightCursor ? 1 : 0);
+  if (!needFill && input.pagesAhead >= WALK_DESKTOP_PREFETCH_PAGES) return { type: "wait" };
+  if (inflightCount >= WALK_MAX_INFLIGHT) return { type: "wait" };
+  if (input.inflightCursor) return { type: "wait" };
+
+  const cursor =
+    input.fetchCursor !== undefined
+      ? input.fetchCursor
+      : walkCursorToRequest(input.cursor, null, input.readyCursor);
+  if (!cursor) return { type: "wait" };
+  return { type: "fetch", cursor };
+}
+
+export function nextWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
+  if (walkIsDesktop(input.width ?? 0)) return nextDesktopWalkBatchAction(input);
+  return nextPhoneWalkBatchAction(input);
 }
 
 /** True only when this action should open a request that is not already in flight. */
@@ -120,9 +207,10 @@ export function walkFollowupCursor(input: {
   inflightCursor: string | null;
   readyCursor: string | null;
   pagesAhead: number;
+  width?: number;
 }): string | null {
   if (input.requestedCursor !== input.mountCursor) return null;
-  if (!shouldPrefetchWalkPage(input.pagesAhead)) return null;
+  if (!shouldPrefetchWalkPage(input.pagesAhead, input.width ?? 0)) return null;
   return walkCursorToRequest(input.nextCursor, input.inflightCursor, input.readyCursor);
 }
 
@@ -137,8 +225,9 @@ export function walkCursorAfterAttach(input: {
   readyCursor: string | null;
   bufferedNextCursor: string | null;
   pagesAhead: number;
+  width?: number;
 }): string | null {
-  if (!shouldPrefetchWalkPage(input.pagesAhead)) return null;
+  if (!shouldPrefetchWalkPage(input.pagesAhead, input.width ?? 0)) return null;
   const immediate = walkCursorToRequest(input.nextCursor, input.inflightCursor, input.readyCursor);
   if (immediate) return immediate;
   if (!input.nextCursor || input.readyCursor !== input.nextCursor) return null;
@@ -163,6 +252,14 @@ export function walkLoadingCopyVisible(input: {
   return false;
 }
 
+/**
+ * A received page joins the list whole. There is no branch that publishes
+ * only the next two or three modules.
+ */
+export function modulesMountedFromPage<T>(modules: readonly T[]): T[] {
+  return modules.slice();
+}
+
 /** Keep the modules already on screen and add unseen ones after them. */
 export function appendWalkModules(prev: readonly FeedModule[], next: readonly FeedModule[]): FeedModule[] {
   const seen = new Set(prev.map((module) => module.key));
@@ -171,7 +268,11 @@ export function appendWalkModules(prev: readonly FeedModule[], next: readonly Fe
   return [...prev, ...extra];
 }
 
-export function walkModuleImageWarm(index: number, count: number): boolean {
+export function walkModuleImageWarm(index: number, count: number, width = 0): boolean {
   if (count <= 0 || index < 0 || index >= count) return false;
+  // A desktop row is three cards. Warm every mounted module so that row is
+  // already decoded while it is still below the viewport. A phone keeps the
+  // short tail so the first screen does not pull the whole chapter's images.
+  if (walkIsDesktop(width)) return true;
   return index >= count - WALK_AHEAD_MODULE_COUNT;
 }

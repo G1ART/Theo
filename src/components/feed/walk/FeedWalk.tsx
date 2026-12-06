@@ -7,11 +7,14 @@ import { readPersistedAuth } from "@/lib/feed/walk/boot";
 import { keepVisibleModules } from "@/lib/feed/walk/content";
 import {
   appendWalkModules,
+  modulesMountedFromPage,
   nextWalkBatchAction,
   pagesStillBelowFold,
+  shouldPrefetchWalkPage,
   startsNewWalkRequest,
   walkCursorToRequest,
   walkFollowupCursor,
+  walkIsDesktop,
   walkModuleImageWarm,
   walkPagesAhead,
   walkSentinelRootMargin,
@@ -78,6 +81,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   const boot = bootRef.current;
 
   const [modules, setModules] = useState<FeedModule[]>(() => boot?.modules ?? []);
+  const [viewportWidth, setViewportWidth] = useState(0);
   const [loading, setLoading] = useState(() => !boot);
   const [error, setError] = useState(false);
   const [hasMore, setHasMore] = useState(() => Boolean(boot?.hasMore));
@@ -150,6 +154,39 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     setError(value);
   }, []);
 
+  function countReadyChain(): number {
+    let count = 0;
+    let cursor = cursorRef.current;
+    const seen = new Set<string>();
+    while (cursor && readyRef.current.has(cursor) && !seen.has(cursor) && count < 8) {
+      seen.add(cursor);
+      count += 1;
+      const next = readyRef.current.get(cursor)?.nextCursor ?? null;
+      cursor = next && next !== cursor ? next : null;
+    }
+    return count;
+  }
+
+  function cursorAfterReadyChain(): string | null {
+    let cursor = cursorRef.current;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      if (inflightRef.current?.cursor === cursor) return null;
+      if (!readyRef.current.has(cursor)) return cursor;
+      const next = readyRef.current.get(cursor)?.nextCursor ?? null;
+      if (!next || next === cursor) return null;
+      cursor = next;
+    }
+    return null;
+  }
+
+  function measureFeedGap(viewportHeight: number): number {
+    const el = sentinelRef.current;
+    if (el) return el.getBoundingClientRect().top - viewportHeight;
+    return document.documentElement.scrollHeight - window.scrollY - viewportHeight;
+  }
+
   const prefetch = useCallback(
     (cursor: string | null) => {
       const readyCursor = cursor && readyRef.current.has(cursor) ? cursor : null;
@@ -167,9 +204,16 @@ export function FeedWalk({ userId, lane, sort }: Props) {
           settle();
           readyRef.current.set(request, page);
           const nextCursor = page.nextCursor === request ? null : page.nextCursor;
-          // The opening frame stays the first screen. The page after this
-          // one can still be requested so two pages are in hand when it ends.
+          // The opening frame stays the first screen. Desktop keeps asking
+          // until three pages are in hand. A phone still stops at two.
           if (awaitPaintRef.current) {
+            const width = window.innerWidth || 0;
+            if (walkIsDesktop(width)) {
+              const follow = cursorAfterReadyChain();
+              const ahead = countReadyChain() + (inflightRef.current ? 1 : 0);
+              if (follow && shouldPrefetchWalkPage(ahead, width)) prefetchRef.current(follow);
+              return;
+            }
             const mount = cursorRef.current;
             const ready = mount && readyRef.current.has(mount) ? 1 : 0;
             const follow = walkFollowupCursor({
@@ -204,7 +248,8 @@ export function FeedWalk({ userId, lane, sort }: Props) {
             if (seq !== fetchSeqRef.current) return;
             const mount = cursorRef.current;
             const buffered = mount ? readyRef.current.get(mount) : undefined;
-            const stillNeeded = request === mount || buffered?.nextCursor === request;
+            const stillNeeded =
+              request === mount || buffered?.nextCursor === request || cursorAfterReadyChain() === request;
             if (stillNeeded) prefetchRef.current(request);
           }, WALK_PAGE_RETRY_MS);
         }
@@ -212,6 +257,13 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     },
     [markError, requestPage]
   );
+
+  useEffect(() => {
+    const apply = () => setViewportWidth(window.innerWidth);
+    apply();
+    window.addEventListener("resize", apply);
+    return () => window.removeEventListener("resize", apply);
+  }, []);
 
   useEffect(() => {
     const previous = window.history.scrollRestoration;
@@ -315,18 +367,30 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       if (follow && readyRef.current.has(follow)) count += 1;
       return count;
     };
+    const width = window.innerWidth || 0;
+    const height = window.innerHeight || 800;
+    const desktop = walkIsDesktop(width);
+    const gap = measureFeedGap(height);
     for (let step = 0; step < 8; step += 1) {
       const cursor = cursorRef.current;
+      const inflightCount = inflightRef.current ? 1 : 0;
       const action = nextWalkBatchAction({
         hasDeferred: laterRef.current.length > 0,
         cursor,
         inflightCursor: inflightRef.current?.cursor ?? null,
+        inflightCount,
         readyCursor: cursor && readyRef.current.has(cursor) ? cursor : null,
         busy: false,
         holdingForPaint: false,
         now: Date.now(),
         retryAfter: retryAfterRef.current,
-        pagesAhead: walkPagesAhead(belowFoldRef.current, readyCount(), inflightRef.current ? 1 : 0),
+        pagesAhead: desktop
+          ? belowFoldRef.current + countReadyChain() + inflightCount
+          : walkPagesAhead(belowFoldRef.current, readyCount(), inflightCount),
+        width,
+        viewportHeight: height,
+        remainingBelowPx: gap,
+        fetchCursor: desktop ? cursorAfterReadyChain() : undefined,
       });
       if (action.type === "wait") break;
       if (action.type === "append-deferred") {
@@ -348,7 +412,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         readyRef.current.delete(cursor);
         const nextCursor = page.nextCursor === cursor ? null : page.nextCursor;
         const start = current.length;
-        const appended = appendWalkModules(current, page.modules);
+        const appended = appendWalkModules(current, modulesMountedFromPage(page.modules));
         cursorRef.current = nextCursor;
         setHasMore(Boolean(nextCursor) && page.modules.length > 0);
         retryAfterRef.current = 0;
@@ -406,22 +470,37 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       });
     };
     const el = sentinelRef.current;
-    const obs = el
+    let margin = walkSentinelRootMargin(window.innerHeight || 800, window.innerWidth || 0);
+    let obs = el
       ? new IntersectionObserver(schedule, {
           root: null,
-          rootMargin: walkSentinelRootMargin(window.innerHeight || 800),
+          rootMargin: margin,
           threshold: 0,
         })
       : null;
     if (el && obs) obs.observe(el);
+    const watchResize = () => {
+      const next = walkSentinelRootMargin(window.innerHeight || 800, window.innerWidth || 0);
+      if (next !== margin && el) {
+        margin = next;
+        obs?.disconnect();
+        obs = new IntersectionObserver(schedule, {
+          root: null,
+          rootMargin: margin,
+          threshold: 0,
+        });
+        obs.observe(el);
+      }
+      schedule();
+    };
     window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
+    window.addEventListener("resize", watchResize);
     if (!opening) schedule();
     return () => {
       cancelled = true;
       obs?.disconnect();
       window.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", watchResize);
       if (frame) window.cancelAnimationFrame(frame);
     };
   }, [hasMore, modules.length]);
@@ -598,7 +677,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
             userId={userId}
             lane={lane}
             eager={index === 0}
-            warm={walkModuleImageWarm(index, modules.length)}
+            warm={walkModuleImageWarm(index, modules.length, viewportWidth)}
           />
         </Fragment>
       ))}
