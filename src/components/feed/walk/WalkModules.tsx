@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArtworkSizeCapsule } from "@/components/artwork/ArtworkSizeCapsule";
 import { FollowButton } from "@/components/FollowButton";
 import { setArtworkBack } from "@/lib/artworkBack";
@@ -44,9 +44,17 @@ type Props = {
   lane: "personalized" | "public" | "following";
   /** First module on screen. Its card images use the existing thumb directly. */
   eager?: boolean;
+  /** Near the fold. Thumbs start with the batch instead of waiting for the browser lazy edge. */
+  warm?: boolean;
 };
 
-export function WalkModuleView({ module, userId, lane, eager = false }: Props) {
+function usePinnedEager(warm: boolean): boolean {
+  const pinned = useRef(false);
+  if (warm) pinned.current = true;
+  return pinned.current;
+}
+
+export function WalkModuleView({ module, userId, lane, eager = false, warm = false }: Props) {
   const shown = visibleModule(module);
   if (!shown) return null;
   const artworkModule = isWalkArtworkModule(shown.type);
@@ -66,17 +74,31 @@ export function WalkModuleView({ module, userId, lane, eager = false }: Props) {
         omitSecondaryCopy={artworkModule}
       />
       {shown.type === "artist_card" && (
-        <ArtistCard person={shown.person} works={shown.works} userId={userId} lane={lane} eager={eager} />
+        <ArtistCard person={shown.person} works={shown.works} userId={userId} lane={lane} eager={eager} warm={warm} />
       )}
       {shown.type === "artwork_gallery" && (
-        <WorkTrio works={shown.works} mode="gallery" desktopCount={walkGridDesktopCount(shown)} eager={eager} />
+        <WorkTrio
+          works={shown.works}
+          mode="gallery"
+          desktopCount={walkGridDesktopCount(shown)}
+          eager={eager}
+          warm={warm}
+        />
       )}
-      {shown.type === "exhibition_card" && <ExhibitionCard exhibition={shown.exhibition} eager={eager} />}
+      {shown.type === "exhibition_card" && (
+        <ExhibitionCard exhibition={shown.exhibition} eager={eager} warm={warm} />
+      )}
       {shown.type === "related_network" && (
-        <Network people={shown.people} desktopCount={shown.desktopCount} />
+        <Network people={shown.people} desktopCount={shown.desktopCount} warm={warm} />
       )}
       {(shown.type === "curators_view" || shown.type === "related_artwork") && (
-        <WorkTrio works={shown.works} mode="credits" desktopCount={walkGridDesktopCount(shown)} eager={eager} />
+        <WorkTrio
+          works={shown.works}
+          mode="credits"
+          desktopCount={walkGridDesktopCount(shown)}
+          eager={eager}
+          warm={warm}
+        />
       )}
     </section>
   );
@@ -118,12 +140,14 @@ function ArtistCard({
   userId,
   lane,
   eager = false,
+  warm = false,
 }: {
   person: WalkPersonView;
   works: WalkWorkView[];
   userId: string | null;
   lane: Props["lane"];
   eager?: boolean;
+  warm?: boolean;
 }) {
   const { t } = useT();
   const cv = cvLine(person);
@@ -134,7 +158,7 @@ function ArtistCard({
     <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-[minmax(220px,260px)_minmax(0,1fr)]">
       <article className="flex min-w-0 flex-col rounded-md border border-zinc-200 p-4">
         <div className="flex items-center gap-3">
-          <Avatar person={person} size={56} />
+          <Avatar person={person} size={56} warm={warm} />
           <div className="min-w-0">
             <PersonName person={person} className="text-base font-semibold" />
             {handleOf(person) && <p className="truncate text-xs text-zinc-500">{handleOf(person)}</p>}
@@ -164,7 +188,7 @@ function ArtistCard({
           <div className="mt-4 flex items-center gap-2">
             <div className="flex -space-x-2">
               {mutual.faces.map((face) => (
-                <Face key={face.name} name={face.name} src={face.src} />
+                <Face key={face.name} name={face.name} src={face.src} warm={warm} />
               ))}
             </div>
             <p className="min-w-0 text-xs leading-4 text-zinc-600">{mutual.text}</p>
@@ -198,7 +222,7 @@ function ArtistCard({
         <div className="mt-auto grid grid-cols-3 gap-3">
           {shown.map((work, index) => (
             <WorkLink key={work.id} work={work}>
-              <WorkThumb work={work} sizes="160px" alt={work.title} priority={eager && index === 0} />
+              <WorkThumb work={work} sizes="160px" alt={work.title} priority={eager && index === 0} warm={warm} />
             </WorkLink>
           ))}
         </div>
@@ -212,11 +236,13 @@ function WorkTrio({
   mode,
   desktopCount,
   eager = false,
+  warm = false,
 }: {
   works: WalkWorkView[];
   mode: "gallery" | "credits";
   desktopCount: number | null;
   eager?: boolean;
+  warm?: boolean;
 }) {
   const limit = desktopCount == null ? works.length : Math.max(desktopCount, FEED_BLOCK_MOBILE_COUNT);
   const shown = works.slice(0, limit);
@@ -225,20 +251,34 @@ function WorkTrio({
     <div className={`${WALK_ARTWORK_GRID_CLASS}${trim}`}>
       {shown.map((work, index) =>
         mode === "gallery" ? (
-          <GalleryTile key={work.id} work={work} priority={eager && index < FEED_BLOCK_MOBILE_COUNT} />
+          <GalleryTile key={work.id} work={work} priority={eager && index < FEED_BLOCK_MOBILE_COUNT} warm={warm} />
         ) : (
-          <CreditTile key={work.id} work={work} priority={eager && index < FEED_BLOCK_MOBILE_COUNT} />
+          <CreditTile key={work.id} work={work} priority={eager && index < FEED_BLOCK_MOBILE_COUNT} warm={warm} />
         )
       )}
     </div>
   );
 }
 
-function GalleryTile({ work, priority = false }: { work: WalkWorkView; priority?: boolean }) {
+function GalleryTile({
+  work,
+  priority = false,
+  warm = false,
+}: {
+  work: WalkWorkView;
+  priority?: boolean;
+  warm?: boolean;
+}) {
   const caption = [work.title, work.year].filter(Boolean).join(" . ");
   return (
     <WorkLink work={work}>
-      <WorkThumb work={work} sizes={WALK_ARTWORK_IMAGE_SIZES} alt={work.title || work.artistName} priority={priority} />
+      <WorkThumb
+        work={work}
+        sizes={WALK_ARTWORK_IMAGE_SIZES}
+        alt={work.title || work.artistName}
+        priority={priority}
+        warm={warm}
+      />
       <div className="mt-2 min-w-0 space-y-0.5 text-sm text-zinc-900">
         {work.artistName && <p className="truncate font-medium">{work.artistName}</p>}
         {caption && <p className="truncate">{caption}</p>}
@@ -250,13 +290,27 @@ function GalleryTile({ work, priority = false }: { work: WalkWorkView; priority?
   );
 }
 
-function CreditTile({ work, priority = false }: { work: WalkWorkView; priority?: boolean }) {
+function CreditTile({
+  work,
+  priority = false,
+  warm = false,
+}: {
+  work: WalkWorkView;
+  priority?: boolean;
+  warm?: boolean;
+}) {
   const { t } = useT();
   const rows = creditRows(work, t);
   return (
     <div className="min-w-0">
       <WorkLink work={work}>
-        <WorkThumb work={work} sizes={WALK_ARTWORK_IMAGE_SIZES} alt={work.title || work.artistName} priority={priority} />
+        <WorkThumb
+          work={work}
+          sizes={WALK_ARTWORK_IMAGE_SIZES}
+          alt={work.title || work.artistName}
+          priority={priority}
+          warm={warm}
+        />
       </WorkLink>
       <div className="mt-2 flex items-baseline justify-between gap-2 text-sm text-zinc-900">
         <p className="min-w-0 truncate font-medium">{work.title}</p>
@@ -268,7 +322,7 @@ function CreditTile({ work, priority = false }: { work: WalkWorkView; priority?:
           <ul className="min-w-0 flex-1">
             {rows.map((row) => (
               <li key={row.key} className="flex items-center gap-2 py-1">
-                <MiniFace name={row.credit.name} src={avatarSrc(row.credit.avatarUrl)} />
+                <MiniFace name={row.credit.name} src={avatarSrc(row.credit.avatarUrl)} warm={warm} />
                 <div className="min-w-0">
                   <CreditName credit={row.credit} />
                   <p className="truncate text-[11px] text-zinc-500">{row.role}</p>
@@ -282,7 +336,15 @@ function CreditTile({ work, priority = false }: { work: WalkWorkView; priority?:
   );
 }
 
-function ExhibitionCard({ exhibition, eager = false }: { exhibition: WalkExhibitionView; eager?: boolean }) {
+function ExhibitionCard({
+  exhibition,
+  eager = false,
+  warm = false,
+}: {
+  exhibition: WalkExhibitionView;
+  eager?: boolean;
+  warm?: boolean;
+}) {
   const { t } = useT();
   const src = exhibition.coverPath ? getArtworkImageUrl(exhibition.coverPath, "thumb") : null;
   const start = dotDate(exhibition.startDate);
@@ -302,7 +364,7 @@ function ExhibitionCard({ exhibition, eager = false }: { exhibition: WalkExhibit
         onClick={() => setExhibitionBack()}
         className="block focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300"
       >
-        <SquareImage src={src} alt="" sizes="200px" priority={eager} />
+        <SquareImage src={src} alt="" sizes="200px" priority={eager} warm={warm} />
       </Link>
       <div className="flex min-w-0 flex-col">
         <div className="flex min-w-0 flex-1 flex-col md:flex-row md:items-start md:gap-5">
@@ -316,7 +378,7 @@ function ExhibitionCard({ exhibition, eager = false }: { exhibition: WalkExhibit
             </Link>
             <div className="mt-3 space-y-2">{credits}</div>
           </div>
-          {works.length > 0 ? <ExhibitionWorkThumbs works={works} /> : null}
+          {works.length > 0 ? <ExhibitionWorkThumbs works={works} warm={warm} /> : null}
         </div>
         <div className="mt-auto flex items-end justify-between gap-3 pt-6">
           <Link
@@ -333,9 +395,10 @@ function ExhibitionCard({ exhibition, eager = false }: { exhibition: WalkExhibit
   );
 }
 
-function ExhibitionWorkThumbs({ works }: { works: ExhibitionThumb[] }) {
+function ExhibitionWorkThumbs({ works, warm = false }: { works: ExhibitionThumb[]; warm?: boolean }) {
   // These tiles are `md` and up. Mounting them on a phone still downloads
   // the files. Wait until the viewport is wide enough.
+  const eager = usePinnedEager(warm);
   const [wide, setWide] = useState(false);
   useEffect(() => {
     const media = window.matchMedia("(min-width: 768px)");
@@ -362,6 +425,7 @@ function ExhibitionWorkThumbs({ works }: { works: ExhibitionThumb[] }) {
                   fill
                   sizes="120px"
                   unoptimized
+                  loading={eager ? "eager" : "lazy"}
                   className="object-cover"
                 />
               </div>
@@ -373,7 +437,15 @@ function ExhibitionWorkThumbs({ works }: { works: ExhibitionThumb[] }) {
   );
 }
 
-function Network({ people, desktopCount }: { people: WalkPersonView[]; desktopCount?: number }) {
+function Network({
+  people,
+  desktopCount,
+  warm = false,
+}: {
+  people: WalkPersonView[];
+  desktopCount?: number;
+  warm?: boolean;
+}) {
   const { t } = useT();
   const shown = people.slice(0, FEED_NETWORK_COUNT);
   const trim = networkDesktopTrimClass(desktopCount, shown.length);
@@ -384,7 +456,7 @@ function Network({ people, desktopCount }: { people: WalkPersonView[]; desktopCo
         const href = profileHref(person);
         const inner = (
           <div className="flex flex-col items-center text-center">
-            <Avatar person={person} size={72} />
+            <Avatar person={person} size={72} warm={warm} />
             <p className="mt-3 w-full truncate text-sm font-semibold text-zinc-900">{person.name}</p>
             {handleOf(person) && <p className="w-full truncate text-xs text-zinc-500">{handleOf(person)}</p>}
             {role && (
@@ -446,16 +518,20 @@ function WorkThumb({
   alt,
   sizes,
   priority = false,
+  warm = false,
 }: {
   work: WalkWorkView;
   alt: string;
   sizes: string;
   priority?: boolean;
+  warm?: boolean;
 }) {
   const { locale } = useT();
   const pref = useSizeUnitPref();
   const label = formatArtworkSizeOverlay(work.size, locale, work.sizeUnit, pref);
-  return <SquareImage src={workSrc(work, true)} alt={alt} sizes={sizes} sizeLabel={label} priority={priority} />;
+  return (
+    <SquareImage src={workSrc(work, true)} alt={alt} sizes={sizes} sizeLabel={label} priority={priority} warm={warm} />
+  );
 }
 
 function SquareImage({
@@ -464,17 +540,28 @@ function SquareImage({
   sizes,
   sizeLabel = null,
   priority = false,
+  warm = false,
 }: {
   src: string | null;
   alt: string;
   sizes: string;
   sizeLabel?: string | null;
   priority?: boolean;
+  warm?: boolean;
 }) {
+  const eager = usePinnedEager(warm);
   return (
     <div className="relative aspect-square overflow-hidden bg-zinc-100">
       {src ? (
-        <Image src={src} alt={alt} fill sizes={sizes} priority={priority} unoptimized className="object-contain" />
+        <Image
+          src={src}
+          alt={alt}
+          fill
+          sizes={sizes}
+          unoptimized
+          className="object-contain"
+          {...(priority ? { priority: true as const } : { loading: eager ? ("eager" as const) : ("lazy" as const) })}
+        />
       ) : null}
       <ArtworkSizeCapsule label={sizeLabel} />
     </div>
@@ -501,15 +588,24 @@ function CreditName({ credit }: { credit: WalkCredit }) {
   );
 }
 
-function Avatar({ person, size }: { person: WalkPersonView; size: number }) {
+function Avatar({ person, size, warm = false }: { person: WalkPersonView; size: number; warm?: boolean }) {
   const src = avatarSrc(person.avatarUrl);
+  const eager = usePinnedEager(warm);
   return (
     <div
       className="shrink-0 overflow-hidden rounded-full bg-zinc-200"
       style={{ width: size, height: size }}
     >
       {src ? (
-        <Image src={src} alt="" width={size} height={size} unoptimized className="h-full w-full object-cover" />
+        <Image
+          src={src}
+          alt=""
+          width={size}
+          height={size}
+          unoptimized
+          loading={eager ? "eager" : "lazy"}
+          className="h-full w-full object-cover"
+        />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-sm font-medium text-zinc-500">
           {person.name.slice(0, 1).toUpperCase()}
@@ -519,12 +615,21 @@ function Avatar({ person, size }: { person: WalkPersonView; size: number }) {
   );
 }
 
-function Face({ name, src }: { name: string; src: string | null }) {
+function Face({ name, src, warm = false }: { name: string; src: string | null; warm?: boolean }) {
   const resolved = avatarSrc(src);
+  const eager = usePinnedEager(warm);
   return (
     <div className="h-6 w-6 overflow-hidden rounded-full border border-white bg-zinc-200">
       {resolved ? (
-        <Image src={resolved} alt="" width={24} height={24} unoptimized className="h-full w-full object-cover" />
+        <Image
+          src={resolved}
+          alt=""
+          width={24}
+          height={24}
+          unoptimized
+          loading={eager ? "eager" : "lazy"}
+          className="h-full w-full object-cover"
+        />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-500">
           {name.slice(0, 1).toUpperCase()}
@@ -534,11 +639,20 @@ function Face({ name, src }: { name: string; src: string | null }) {
   );
 }
 
-function MiniFace({ name, src }: { name: string; src: string | null }) {
+function MiniFace({ name, src, warm = false }: { name: string; src: string | null; warm?: boolean }) {
+  const eager = usePinnedEager(warm);
   return (
     <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full bg-zinc-200">
       {src ? (
-        <Image src={src} alt="" width={28} height={28} unoptimized className="h-full w-full object-cover" />
+        <Image
+          src={src}
+          alt=""
+          width={28}
+          height={28}
+          unoptimized
+          loading={eager ? "eager" : "lazy"}
+          className="h-full w-full object-cover"
+        />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-500">
           {name.slice(0, 1).toUpperCase()}

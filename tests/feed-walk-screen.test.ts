@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { feedWalkBootPlan, feedWalkBootScript } from "../src/lib/feed/walk/boot";
 import { feedWalkLane, normalizeFeedTab } from "../src/lib/feed/feedTab";
+import {
+  appendWalkModules,
+  nextWalkBatchAction,
+  shouldAttachNextWalkBatch,
+  startsNewWalkRequest,
+  walkCursorToRequest,
+  walkModuleImageWarm,
+  walkNextBatchLeadPx,
+  walkSentinelRootMargin,
+  WALK_PAGE_RETRY_MS,
+} from "../src/lib/feed/walk/paging";
 import { splitFirstScreen } from "../src/lib/feed/walk/screen";
 import type { FeedModule } from "../src/lib/feed/walk/types";
 
@@ -100,5 +111,94 @@ assert.match(script, /sb-/);
 assert.match(script, /-auth-token/);
 assert.match(script, /\/api\/feed\/walk/);
 assert.match(script, /"ko"/);
+
+const viewport = 800;
+const lead = walkNextBatchLeadPx(viewport);
+assert.equal(lead, viewport * 2);
+assert.equal(walkSentinelRootMargin(viewport), "0px 0px 1600px 0px");
+assert.equal(walkSentinelRootMargin(viewport).startsWith("0px 0px"), true);
+
+const opening = {
+  scrollY: 0,
+  sentinelTop: viewport + 80,
+  viewportHeight: viewport,
+  hasDeferred: true,
+  hasCursor: true,
+  busy: false,
+};
+assert.equal(shouldAttachNextWalkBatch(opening), false);
+assert.equal(shouldAttachNextWalkBatch({ ...opening, scrollY: 12 }), true);
+assert.equal(shouldAttachNextWalkBatch({ ...opening, sentinelTop: viewport }), true);
+assert.equal(shouldAttachNextWalkBatch({ ...opening, sentinelTop: 100 }), true);
+assert.equal(
+  shouldAttachNextWalkBatch({
+    ...opening,
+    scrollY: 400,
+    sentinelTop: viewport + lead,
+    hasDeferred: false,
+  }),
+  true
+);
+assert.equal(
+  shouldAttachNextWalkBatch({
+    ...opening,
+    scrollY: 400,
+    sentinelTop: viewport + lead + 1,
+    hasDeferred: false,
+  }),
+  false
+);
+assert.equal(shouldAttachNextWalkBatch({ ...opening, scrollY: 400, busy: true }), false);
+assert.equal(
+  shouldAttachNextWalkBatch({ ...opening, scrollY: 400, hasDeferred: false, hasCursor: false }),
+  false
+);
+
+const ready = {
+  scrollY: 400,
+  sentinelTop: 900,
+  viewportHeight: viewport,
+  hasDeferred: false,
+  cursor: "page-2" as string | null,
+  inflightCursor: null as string | null,
+  busy: false,
+  holdingForPaint: false,
+  now: 5_000,
+  retryAfter: 0,
+};
+const firstAsk = nextWalkBatchAction(ready);
+assert.equal(firstAsk.type, "fetch");
+assert.equal(startsNewWalkRequest(firstAsk), true);
+const samePage = nextWalkBatchAction({ ...ready, inflightCursor: "page-2" });
+assert.equal(samePage.type, "fetch");
+assert.equal(startsNewWalkRequest(samePage), false);
+assert.equal(nextWalkBatchAction({ ...ready, inflightCursor: "page-1" }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...ready, hasDeferred: true }).type, "append-deferred");
+assert.equal(nextWalkBatchAction({ ...ready, now: 1_000, retryAfter: 1_000 + WALK_PAGE_RETRY_MS }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...ready, now: WALK_PAGE_RETRY_MS, retryAfter: WALK_PAGE_RETRY_MS }).type, "fetch");
+assert.equal(nextWalkBatchAction({ ...ready, holdingForPaint: true }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...ready, scrollY: 0, sentinelTop: viewport + 50 }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...ready, scrollY: 0, sentinelTop: viewport }).type, "fetch");
+assert.equal(walkCursorToRequest("page-2", "page-2"), null);
+assert.equal(walkCursorToRequest("page-2", null), "page-2");
+assert.equal(walkCursorToRequest(null, null), null);
+
+const shown = [gallery("a", 1), gallery("b", 1)];
+assert.equal(appendWalkModules(shown, []), shown);
+const merged = appendWalkModules(shown, [gallery("b", 1), gallery("c", 1)]);
+assert.deepEqual(
+  merged.map((module) => module.key),
+  ["a", "b", "c"]
+);
+assert.equal(appendWalkModules(merged, [gallery("c", 1), gallery("b", 1)]), merged);
+assert.deepEqual(
+  appendWalkModules(merged, [gallery("a", 1)]).map((module) => module.key),
+  ["a", "b", "c"]
+);
+
+assert.equal(walkModuleImageWarm(0, 2), true);
+assert.equal(walkModuleImageWarm(0, 8), false);
+assert.equal(walkModuleImageWarm(2, 8), true);
+assert.equal(walkModuleImageWarm(7, 8), true);
 
 console.log("feed-walk-screen: ok");

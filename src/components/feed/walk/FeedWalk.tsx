@@ -5,6 +5,13 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { EmptyState, FeedGridSkeleton } from "@/components/ds";
 import { readPersistedAuth } from "@/lib/feed/walk/boot";
 import { keepVisibleModules } from "@/lib/feed/walk/content";
+import {
+  appendWalkModules,
+  nextWalkBatchAction,
+  walkModuleImageWarm,
+  walkSentinelRootMargin,
+  WALK_PAGE_RETRY_MS,
+} from "@/lib/feed/walk/paging";
 import { splitFirstScreen } from "@/lib/feed/walk/screen";
 import type { FeedModule, WalkLane, WalkPage } from "@/lib/feed/walk/types";
 import { readFeedSnapshot, saveFeedSnapshot } from "@/lib/feed/scrollSnapshot";
@@ -76,6 +83,11 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   const sentinelRef = useRef<HTMLDivElement>(null);
   const inflightRef = useRef<{ cursor: string; promise: Promise<WalkPage> } | null>(null);
   const laterRef = useRef<FeedModule[]>([]);
+  const modulesRef = useRef<FeedModule[]>(boot?.modules ?? []);
+  modulesRef.current = modules;
+  const awaitPaintRef = useRef(false);
+  const retryAfterRef = useRef(0);
+  const errorRef = useRef(false);
   const restoreY = useRef<number | null>(boot && boot.scrollY > 0 ? boot.scrollY : null);
   const restoreGen = useRef(0);
   const snapshotKeyRef = useRef(snapshotKey);
@@ -121,6 +133,11 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     const split = splitFirstScreen(page.modules);
     laterRef.current = split.later;
     return split.visible;
+  }, []);
+
+  const markError = useCallback((value: boolean) => {
+    errorRef.current = value;
+    setError(value);
   }, []);
 
   const prefetch = useCallback(
@@ -173,12 +190,14 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     const saved = readWalkSnap(snapshotKey, userId);
     if (saved) {
       laterRef.current = [];
+      awaitPaintRef.current = false;
+      retryAfterRef.current = 0;
       if (saved.scrollY > 0) restoreY.current = saved.scrollY;
       cursorRef.current = saved.cursor;
       setModules(saved.modules);
       setHasMore(saved.hasMore);
       setLoading(false);
-      setError(false);
+      markError(false);
       prefetch(saved.cursor);
       return;
     }
@@ -187,10 +206,12 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     laterRef.current = [];
     loadingMoreRef.current = false;
     inflightRef.current = null;
+    awaitPaintRef.current = false;
+    retryAfterRef.current = 0;
     setModules([]);
     setLoading(true);
     setPaging(false);
-    setError(false);
+    markError(false);
     void requestPage(null)
       .then((page) => {
         if (seq !== fetchSeqRef.current) return;
@@ -204,68 +225,96 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         if (seq !== fetchSeqRef.current) return;
         laterRef.current = [];
         setModules([]);
-        setError(true);
+        markError(true);
         setHasMore(false);
         setLoading(false);
       });
   }, [requestPage, showFirst, snapshotKey, userId]);
 
   const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current || awaitPaintRef.current) return;
     if (laterRef.current.length > 0) {
       const extra = laterRef.current;
       laterRef.current = [];
-      setModules((prev) => appendUnique(prev, extra));
+      const next = appendWalkModules(modulesRef.current, extra);
+      if (next !== modulesRef.current) {
+        awaitPaintRef.current = true;
+        modulesRef.current = next;
+        setModules(next);
+      }
       if (!cursorRef.current) setHasMore(false);
       else prefetch(cursorRef.current);
       return;
     }
     const cursor = cursorRef.current;
-    if (loadingMoreRef.current || !cursor) return;
+    if (!cursor) return;
+    const inflight = inflightRef.current;
+    if (inflight && inflight.cursor !== cursor) return;
     loadingMoreRef.current = true;
     const seq = fetchSeqRef.current;
-    const pending = inflightRef.current?.cursor === cursor ? inflightRef.current.promise : null;
-    if (inflightRef.current?.cursor === cursor) inflightRef.current = null;
+    const pending = inflight?.cursor === cursor ? inflight.promise : null;
+    if (pending) inflightRef.current = null;
     const spinner = window.setTimeout(() => {
       if (seq === fetchSeqRef.current) setPaging(true);
     }, 180);
     try {
       const page = pending ? await pending : await requestPage(cursor);
       if (seq !== fetchSeqRef.current) return;
-      setModules((prev) => appendUnique(prev, page.modules));
+      setModules((prev) => {
+        const appended = appendWalkModules(prev, page.modules);
+        modulesRef.current = appended;
+        return appended;
+      });
       cursorRef.current = page.nextCursor;
       setHasMore(Boolean(page.nextCursor) && page.modules.length > 0);
+      retryAfterRef.current = 0;
+      markError(false);
       prefetch(page.nextCursor);
     } catch {
-      if (seq === fetchSeqRef.current) setError(true);
+      if (seq !== fetchSeqRef.current) return;
+      markError(true);
+      retryAfterRef.current = Date.now() + WALK_PAGE_RETRY_MS;
     } finally {
       window.clearTimeout(spinner);
       loadingMoreRef.current = false;
       if (seq === fetchSeqRef.current) setPaging(false);
     }
-  }, [prefetch, requestPage]);
+  }, [markError, prefetch, requestPage]);
 
   useEffect(() => {
+    awaitPaintRef.current = false;
     if (!hasMore) return;
     const el = sentinelRef.current;
     if (!el) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (!entries[0]?.isIntersecting || loadingMoreRef.current) return;
-        if (laterRef.current.length > 0 && window.scrollY < 12) return;
-        void loadMore();
-      },
-      { root: null, rootMargin: "0px", threshold: 0 }
-    );
-    obs.observe(el);
-    const onScroll = () => {
-      if (laterRef.current.length === 0 || window.scrollY < 12 || loadingMoreRef.current) return;
+    const tryLoad = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.top <= window.innerHeight + 40) void loadMore();
+      const action = nextWalkBatchAction({
+        scrollY: window.scrollY,
+        sentinelTop: rect.top,
+        viewportHeight: window.innerHeight,
+        hasDeferred: laterRef.current.length > 0,
+        cursor: cursorRef.current,
+        inflightCursor: inflightRef.current?.cursor ?? null,
+        busy: loadingMoreRef.current,
+        holdingForPaint: awaitPaintRef.current,
+        now: Date.now(),
+        retryAfter: retryAfterRef.current,
+      });
+      if (action.type === "wait") return;
+      void loadMore();
     };
-    window.addEventListener("scroll", onScroll, { passive: true });
+    const obs = new IntersectionObserver(tryLoad, {
+      root: null,
+      rootMargin: walkSentinelRootMargin(window.innerHeight || 800),
+      threshold: 0,
+    });
+    obs.observe(el);
+    window.addEventListener("scroll", tryLoad, { passive: true });
+    window.addEventListener("resize", tryLoad);
     return () => {
       obs.disconnect();
-      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", tryLoad);
+      window.removeEventListener("resize", tryLoad);
     };
   }, [hasMore, loadMore, modules.length]);
 
@@ -328,10 +377,12 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       laterRef.current = [];
       loadingMoreRef.current = false;
       inflightRef.current = null;
+      awaitPaintRef.current = false;
+      retryAfterRef.current = 0;
       const seq = ++fetchSeqRef.current;
       setModules([]);
       setHasMore(false);
-      setError(false);
+      markError(false);
       setLoading(true);
       setPaging(false);
       void requestPage(null)
@@ -346,7 +397,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
           if (seq !== fetchSeqRef.current) return;
           laterRef.current = [];
           setModules([]);
-          setError(true);
+          markError(true);
           setHasMore(false);
           setLoading(false);
         });
@@ -366,8 +417,10 @@ export function FeedWalk({ userId, lane, sort }: Props) {
           onClick={() => {
             fetchSeqRef.current += 1;
             inflightRef.current = null;
+            awaitPaintRef.current = false;
+            retryAfterRef.current = 0;
             setLoading(true);
-            setError(false);
+            markError(false);
             const seq = fetchSeqRef.current;
             void requestPage(null)
               .then((page) => {
@@ -379,7 +432,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
               })
               .catch(() => {
                 if (seq !== fetchSeqRef.current) return;
-                setError(true);
+                markError(true);
                 setLoading(false);
               });
           }}
@@ -408,12 +461,33 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   return (
     <div>
       {modules.map((module, index) => (
-        <WalkModuleView key={module.key} module={module} userId={userId} lane={lane} eager={index === 0} />
+        <WalkModuleView
+          key={module.key}
+          module={module}
+          userId={userId}
+          lane={lane}
+          eager={index === 0}
+          warm={walkModuleImageWarm(index, modules.length)}
+        />
       ))}
       {hasMore && <div ref={sentinelRef} className="h-8" />}
       {paging && <p className="py-4 text-center text-xs text-zinc-400">{t("feed.walk.loading")}</p>}
       {error && modules.length > 0 && (
-        <p className="py-4 text-center text-xs text-zinc-500">{t("feed.walk.error")}</p>
+        <div className="flex flex-col items-center gap-2 py-4">
+          <p className="text-center text-xs text-zinc-500">{t("feed.walk.error")}</p>
+          {hasMore && (
+            <button
+              type="button"
+              onClick={() => {
+                retryAfterRef.current = 0;
+                void loadMore();
+              }}
+              className="rounded-full border border-zinc-300 px-4 py-1.5 text-xs text-zinc-700 hover:bg-zinc-50"
+            >
+              {t("feed.errorRetry")}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -441,8 +515,3 @@ function takeFeedWalkBoot(lane: WalkLane, sort: string, locale: string): Promise
   });
 }
 
-function appendUnique(prev: FeedModule[], next: FeedModule[]): FeedModule[] {
-  const seen = new Set(prev.map((module) => module.key));
-  const extra = keepVisibleModules(next).filter((module) => module && !seen.has(module.key));
-  return extra.length > 0 ? [...prev, ...extra] : prev;
-}
