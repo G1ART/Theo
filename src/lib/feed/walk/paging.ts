@@ -2,9 +2,10 @@ import { keepVisibleModules } from "./content";
 import type { FeedModule } from "./types";
 
 /**
- * Viewports of feed kept ready below the fold.
- * The next batch is requested this far ahead, not when the sentinel
- * enters the viewport.
+ * Viewports of feed kept mounted ahead of the fold.
+ * A room that is already received is attached this far before the end.
+ * The request starts when that room's cursor is known, so the attach
+ * does not wait on the network and does not announce a load.
  */
 export const WALK_NEXT_BATCH_SCREENS = 2;
 
@@ -51,7 +52,8 @@ export function shouldAttachNextWalkBatch(input: {
 export type WalkBatchAction =
   | { type: "wait" }
   | { type: "append-deferred" }
-  | { type: "fetch"; cursor: string; reuseInflight: boolean };
+  | { type: "append-ready" }
+  | { type: "fetch"; cursor: string };
 
 export function nextWalkBatchAction(input: {
   scrollY: number;
@@ -60,6 +62,8 @@ export function nextWalkBatchAction(input: {
   hasDeferred: boolean;
   cursor: string | null;
   inflightCursor: string | null;
+  /** Cursor whose page is already received and waiting to be attached. */
+  readyCursor: string | null;
   busy: boolean;
   holdingForPaint: boolean;
   now: number;
@@ -81,23 +85,76 @@ export function nextWalkBatchAction(input: {
   }
   if (input.hasDeferred) return { type: "append-deferred" };
   if (!input.cursor) return { type: "wait" };
-  if (input.inflightCursor && input.inflightCursor !== input.cursor) return { type: "wait" };
-  return {
-    type: "fetch",
-    cursor: input.cursor,
-    reuseInflight: input.inflightCursor === input.cursor,
-  };
+  if (input.readyCursor === input.cursor) return { type: "append-ready" };
+  // The room is already on the way. Scrolling must not open another request
+  // or a loading line; the arrival attaches it.
+  if (input.inflightCursor) return { type: "wait" };
+  return { type: "fetch", cursor: input.cursor };
 }
 
 /** True only when this action should open a request that is not already in flight. */
 export function startsNewWalkRequest(action: WalkBatchAction): boolean {
-  return action.type === "fetch" && !action.reuseInflight;
+  return action.type === "fetch";
 }
 
-export function walkCursorToRequest(cursor: string | null, inflightCursor: string | null): string | null {
+export function walkCursorToRequest(
+  cursor: string | null,
+  inflightCursor: string | null,
+  readyCursor: string | null = null,
+): string | null {
   if (!cursor) return null;
   if (inflightCursor === cursor) return null;
+  if (readyCursor === cursor) return null;
   return cursor;
+}
+
+/**
+ * After a room arrives, open the one after it only while this room is
+ * still the next to mount. A room that arrived early does not pull a third.
+ */
+export function walkFollowupCursor(input: {
+  requestedCursor: string;
+  nextCursor: string | null;
+  mountCursor: string | null;
+  inflightCursor: string | null;
+  readyCursor: string | null;
+}): string | null {
+  if (input.requestedCursor !== input.mountCursor) return null;
+  return walkCursorToRequest(input.nextCursor, input.inflightCursor, input.readyCursor);
+}
+
+/**
+ * The room that was just mounted already has a follower. Request that
+ * follower when it is not in hand, or the one after it when it is.
+ */
+export function walkCursorAfterAttach(input: {
+  nextCursor: string | null;
+  inflightCursor: string | null;
+  readyCursor: string | null;
+  bufferedNextCursor: string | null;
+}): string | null {
+  const immediate = walkCursorToRequest(input.nextCursor, input.inflightCursor, input.readyCursor);
+  if (immediate) return immediate;
+  if (!input.nextCursor || input.readyCursor !== input.nextCursor) return null;
+  return walkCursorToRequest(input.bufferedNextCursor, input.inflightCursor, null);
+}
+
+/**
+ * The walk does not insert "loading the next room" into the scroll.
+ * A room already received, a scroll back across mounted modules, and a
+ * slow end all stay quiet. The end sentinel is a fixed spacer.
+ */
+export function walkLoadingCopyVisible(input: {
+  feedVisible: boolean;
+  nextRoomReady: boolean;
+  sentinelTop: number;
+  viewportHeight: number;
+}): boolean {
+  if (!input.feedVisible) return false;
+  if (input.nextRoomReady) return false;
+  const height = Number.isFinite(input.viewportHeight) && input.viewportHeight > 0 ? input.viewportHeight : 800;
+  if (input.sentinelTop > height) return false;
+  return false;
 }
 
 /** Keep the modules already on screen and add unseen ones after them. */

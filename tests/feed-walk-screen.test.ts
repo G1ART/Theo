@@ -6,7 +6,10 @@ import {
   nextWalkBatchAction,
   shouldAttachNextWalkBatch,
   startsNewWalkRequest,
+  walkCursorAfterAttach,
   walkCursorToRequest,
+  walkFollowupCursor,
+  walkLoadingCopyVisible,
   walkModuleImageWarm,
   walkNextBatchLeadPx,
   walkSentinelRootMargin,
@@ -161,6 +164,7 @@ const ready = {
   hasDeferred: false,
   cursor: "page-2" as string | null,
   inflightCursor: null as string | null,
+  readyCursor: null as string | null,
   busy: false,
   holdingForPaint: false,
   now: 5_000,
@@ -170,9 +174,124 @@ const firstAsk = nextWalkBatchAction(ready);
 assert.equal(firstAsk.type, "fetch");
 assert.equal(startsNewWalkRequest(firstAsk), true);
 const samePage = nextWalkBatchAction({ ...ready, inflightCursor: "page-2" });
-assert.equal(samePage.type, "fetch");
+assert.equal(samePage.type, "wait");
 assert.equal(startsNewWalkRequest(samePage), false);
 assert.equal(nextWalkBatchAction({ ...ready, inflightCursor: "page-1" }).type, "wait");
+const prepared = nextWalkBatchAction({ ...ready, readyCursor: "page-2" });
+assert.equal(prepared.type, "append-ready");
+assert.equal(startsNewWalkRequest(prepared), false);
+assert.equal(
+  walkLoadingCopyVisible({
+    feedVisible: true,
+    nextRoomReady: true,
+    sentinelTop: 900,
+    viewportHeight: viewport,
+  }),
+  false
+);
+assert.equal(
+  nextWalkBatchAction({
+    ...ready,
+    scrollY: 0,
+    sentinelTop: viewport + 80,
+    readyCursor: "page-2",
+  }).type,
+  "wait"
+);
+const scrolledBack = nextWalkBatchAction({
+  ...ready,
+  scrollY: 2400,
+  sentinelTop: viewport * 6,
+  readyCursor: "page-2",
+});
+assert.equal(scrolledBack.type, "wait");
+assert.equal(startsNewWalkRequest(scrolledBack), false);
+assert.equal(
+  walkLoadingCopyVisible({
+    feedVisible: true,
+    nextRoomReady: true,
+    sentinelTop: viewport * 6,
+    viewportHeight: viewport,
+  }),
+  false
+);
+assert.equal(
+  walkLoadingCopyVisible({
+    feedVisible: true,
+    nextRoomReady: false,
+    sentinelTop: viewport * 6,
+    viewportHeight: viewport,
+  }),
+  false
+);
+assert.equal(
+  walkLoadingCopyVisible({
+    feedVisible: true,
+    nextRoomReady: false,
+    sentinelTop: 40,
+    viewportHeight: viewport,
+  }),
+  false
+);
+assert.equal(walkCursorToRequest("page-2", null, "page-2"), null);
+assert.equal(walkCursorToRequest("page-2", "page-2", null), null);
+assert.equal(
+  walkFollowupCursor({
+    requestedCursor: "page-2",
+    nextCursor: "page-3",
+    mountCursor: "page-2",
+    inflightCursor: null,
+    readyCursor: null,
+  }),
+  "page-3"
+);
+assert.equal(
+  walkFollowupCursor({
+    requestedCursor: "page-3",
+    nextCursor: "page-4",
+    mountCursor: "page-2",
+    inflightCursor: null,
+    readyCursor: null,
+  }),
+  null
+);
+assert.equal(
+  walkFollowupCursor({
+    requestedCursor: "page-2",
+    nextCursor: "page-3",
+    mountCursor: "page-2",
+    inflightCursor: "page-3",
+    readyCursor: null,
+  }),
+  null
+);
+assert.equal(
+  walkCursorAfterAttach({
+    nextCursor: "page-3",
+    inflightCursor: null,
+    readyCursor: null,
+    bufferedNextCursor: null,
+  }),
+  "page-3"
+);
+assert.equal(
+  walkCursorAfterAttach({
+    nextCursor: "page-3",
+    inflightCursor: null,
+    readyCursor: "page-3",
+    bufferedNextCursor: "page-4",
+  }),
+  "page-4"
+);
+assert.equal(
+  walkCursorAfterAttach({
+    nextCursor: "page-3",
+    inflightCursor: "page-3",
+    readyCursor: null,
+    bufferedNextCursor: null,
+  }),
+  null
+);
 assert.equal(nextWalkBatchAction({ ...ready, hasDeferred: true }).type, "append-deferred");
 assert.equal(nextWalkBatchAction({ ...ready, now: 1_000, retryAfter: 1_000 + WALK_PAGE_RETRY_MS }).type, "wait");
 assert.equal(nextWalkBatchAction({ ...ready, now: WALK_PAGE_RETRY_MS, retryAfter: WALK_PAGE_RETRY_MS }).type, "fetch");
