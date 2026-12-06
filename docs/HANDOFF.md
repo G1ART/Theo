@@ -2,6 +2,19 @@
 
 Last updated: 2026-12-05
 
+## 2026-12-05 — 전시 대표는 포스터, 전시 사진은 전경
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·변경 없음.**
+
+- 원인: 저장된 라벨은 맞다. 포스터는 `exhibition_media.bucket_title = 'poster'` (`type` 은 스키마 제약 때문에 `custom`) 이고, 전시 전경은 `type = 'installation'` 이다. 화면이 반대로 읽고 있었다. 대표는 `projects.cover_image_paths` 의 첫 장인데, 그 칸은 대개 전경이다. 전시 사진 탭은 미디어 버킷을 통째로 이어 붙여 포스터(버킷 순서 0)가 먼저 나왔다. 데이터는 고치지 않았다.
+- 적용: `selectExhibitionImages` 한 함수. 대표는 포스터 이미지다. 포스터 이미지가 없으면 전경 한 장, 그것도 없으면 기존 커버 경로다. 전시 사진 목록은 전경만 담고 포스터는 넣지 않는다. 전경이 없으면 기존 빈 상태 문구다.
+- 같은 함수를 쓰는 곳: 전시 상세, 전시 목록, 프로필·스튜디오·내 전시 목록의 대표 이미지, 전시 기억 스트립, 메인 피드 전시 모듈. 피드의 전시 하이라이트와 관련 전시는 그 모듈이 쓰는 `coverPath` 이고, `loadPools` 가 같은 함수로 고른다.
+- 피드 스크롤 파일(`FeedWalk.tsx`, `WalkModules.tsx`, `paging.ts`)은 이미지 역할 선택이 없어 건드리지 않았다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/exhibition-images.test.ts`. 로컬 `/e/7e9f2db5-9591-4998-85b3-e506cecef22b` 에서 대표는 포스터(TOGETHER HEART ONE)이고, 전시 사진 탭 12장은 전경만이며 포스터 파일은 없다. 전시 목록의 같은 전시 카드도 그 포스터다. 로그인 루프에 들어가지 않았다.
+
 ## 2026-12-05 — 피드 스크롤 중 다음 방 로딩 문구를 빼기
 
 > **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.

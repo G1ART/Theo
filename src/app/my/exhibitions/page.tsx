@@ -7,6 +7,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { useT } from "@/lib/i18n/useT";
 import { pickLocalizedTitle } from "@/lib/i18n/pickLocalized";
 import { getExhibitionHostCuratorLabel } from "@/lib/exhibitionCredits";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import { listMyExhibitions, type ExhibitionWithCredits } from "@/lib/supabase/exhibitions";
 import { ExhibitionThumbStack } from "@/components/ExhibitionThumbStack";
 import { useActingAs } from "@/context/ActingAsContext";
@@ -200,7 +201,15 @@ export default function MyExhibitionsPage() {
                     href={`/my/exhibitions/${ex.id}`}
                     className="block rounded-lg border border-zinc-200 bg-white p-4 hover:bg-zinc-50"
                   >
-                    <ExhibitionThumbStack paths={ex.cover_image_paths} className="mb-3" />
+                    <ExhibitionThumbStack
+                      paths={
+                        selectExhibitionImages({
+                          media: ex.exhibition_media,
+                          coverPaths: ex.cover_image_paths,
+                        }).coverStack
+                      }
+                      className="mb-3"
+                    />
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <p className="min-w-0 font-medium text-zinc-900">
                         {pickLocalizedTitle(ex, locale) || ex.title}

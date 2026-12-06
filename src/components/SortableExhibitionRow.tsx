@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import type { ExhibitionWithCredits } from "@/lib/supabase/exhibitions";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { getExhibitionHostCuratorLabel } from "@/lib/exhibitionCredits";
@@ -48,7 +49,10 @@ export function SortableExhibitionRow({ exhibition }: Props) {
     transition,
   };
 
-  const firstCover = (exhibition.cover_image_paths ?? [])[0];
+  const firstCover = selectExhibitionImages({
+    media: exhibition.exhibition_media,
+    coverPaths: exhibition.cover_image_paths,
+  }).representativePath;
 
   return (
     <li

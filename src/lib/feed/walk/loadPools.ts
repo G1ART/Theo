@@ -9,6 +9,7 @@ import {
   pickLocalizedMedium,
 } from "@/lib/i18n/pickLocalized";
 import { CATALOG_BATCH, CATALOG_WANT, catalogPageFromBatches, MAIN_FEED_WORK_KINDS } from "./catalog";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import { normalizeFeedThumbIds, type ExhibitionThumbInput } from "./exhibitionThumbs";
 import type {
   WalkCursor,
@@ -287,7 +288,7 @@ async function load(
     ...mediumRows.map((row) => row.id),
     ...followedWorks.map((row) => row.id),
   ]).slice(0, 200);
-  const [byId, gapProfiles, likeRows, follows, claimFetch] = await Promise.all([
+  const [byId, gapProfiles, likeRows, follows, claimFetch, mediaByExhibition] = await Promise.all([
     worksByIds(supabase, missingWorkIds),
     profilesByIds(supabase, profileGap),
     rich
@@ -309,6 +310,10 @@ async function load(
         )
       : Promise.resolve({ ok: false, rows: [] as WalkFollow[] }),
     authorshipClaims(supabase, authorshipIds),
+    exhibitionMediaByExhibition(
+      supabase,
+      exhibitionRows.map((row) => row.id)
+    ),
   ]);
   mark();
 
@@ -461,7 +466,10 @@ async function load(
       ...(curatorName ? { curatorName } : {}),
       hostProfileId: row.host_profile_id,
       hostName: pickLocalizedHostName(row, locale).trim() || null,
-      coverPath: row.cover_image_paths?.[0] ?? null,
+      coverPath: selectExhibitionImages({
+        media: mediaByExhibition.get(row.id),
+        coverPaths: row.cover_image_paths,
+      }).representativePath,
       participantIds: participants.get(row.id) ?? [],
       workIds: (worksInEx.get(row.id) ?? []).filter((id) => workIds.has(id)),
       thumbs: thumbMap.get(row.id),
@@ -924,6 +932,38 @@ async function exhibitionsByIds(supabase: SupabaseClient, ids: string[]): Promis
   if (ids.length === 0) return [];
   const { data } = await supabase.from("projects").select(EXH_COLS).in("id", ids.slice(0, 20));
   return (data as ExhRow[] | null) ?? [];
+}
+
+type ExhibitionMediaPick = {
+  exhibition_id: string | null;
+  type: string | null;
+  bucket_title: string | null;
+  storage_path: string | null;
+  sort_order: number | null;
+  media_kind: string | null;
+  created_at: string | null;
+};
+
+/** Role rows for the shared exhibition image selector. Failure leaves covers as they were. */
+async function exhibitionMediaByExhibition(
+  supabase: SupabaseClient,
+  exhibitionIds: string[]
+): Promise<Map<string, ExhibitionMediaPick[]>> {
+  const ids = exhibitionIds.filter(Boolean).slice(0, 20);
+  const map = new Map<string, ExhibitionMediaPick[]>();
+  if (ids.length === 0) return map;
+  const { data, error } = await supabase
+    .from("exhibition_media")
+    .select("exhibition_id, type, bucket_title, storage_path, sort_order, media_kind, created_at")
+    .in("exhibition_id", ids);
+  if (error || !data) return map;
+  for (const row of data as ExhibitionMediaPick[]) {
+    if (!row.exhibition_id) continue;
+    const list = map.get(row.exhibition_id) ?? [];
+    list.push(row);
+    map.set(row.exhibition_id, list);
+  }
+  return map;
 }
 
 async function exhibitionWorks(

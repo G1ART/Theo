@@ -9,6 +9,7 @@ import {
   type ExhibitionWithCredits,
   getExhibitionHostCuratorLabel,
 } from "@/lib/exhibitionCredits";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import {
   logFeedEvent,
@@ -46,7 +47,10 @@ export function ExhibitionMemoryStrip({ exhibition, feedContext }: Props) {
       ? `${exhibition.start_date} – ${exhibition.end_date}`
       : exhibition.start_date ?? exhibition.status ?? "";
   const creditsLine = getExhibitionHostCuratorLabel(exhibition, t, locale);
-  const thumbs = (exhibition.cover_image_paths ?? []).slice(0, 3);
+  const thumbs = selectExhibitionImages({
+    media: exhibition.exhibition_media,
+    coverPaths: exhibition.cover_image_paths,
+  }).coverStack.slice(0, 3);
   const thumbGridCols = thumbs.length === 2 ? "grid-cols-2" : "grid-cols-3";
 
   function handleClick() {

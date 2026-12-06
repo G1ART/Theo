@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { setExhibitionBack } from "@/lib/exhibitionBack";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import {
   commitProfileScrollReturn,
   measureProfileHeaderOffset,
@@ -1548,7 +1549,10 @@ export function UserProfileContent({
         ) : (
           <ul className="space-y-2">
             {sortedExhibitions.map((ex) => {
-              const firstCover = (ex.cover_image_paths ?? [])[0];
+              const firstCover = selectExhibitionImages({
+                media: ex.exhibition_media,
+                coverPaths: ex.cover_image_paths,
+              }).representativePath;
               return (
                 <li key={ex.id}>
                   <Link

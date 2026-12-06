@@ -17,6 +17,7 @@ import {
   type PersonaTab,
 } from "@/lib/provenance/personaTabs";
 import { getExhibitionHostCuratorLabel } from "@/lib/exhibitionCredits";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import { pickLocalizedTitle } from "@/lib/i18n/pickLocalized";
 import type { ExhibitionWithCredits } from "@/lib/supabase/exhibitions";
 import { getProfileExhibitionOrders } from "@/lib/supabase/exhibitions";
@@ -633,7 +634,10 @@ export function StudioPortfolioPanel({
       return (
         <ul className="space-y-2">
           {sortedExhibitions.map((ex) => {
-            const firstCover = (ex.cover_image_paths ?? [])[0];
+            const firstCover = selectExhibitionImages({
+              media: ex.exhibition_media,
+              coverPaths: ex.cover_image_paths,
+            }).representativePath;
             return (
               <li key={ex.id}>
                 <Link

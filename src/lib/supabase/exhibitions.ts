@@ -3,6 +3,7 @@
  * Design: docs/EXHIBITION_PROJECT_AND_MULTI_CLAIM_DESIGN.md
  */
 
+import type { ExhibitionImageSource } from "@/lib/exhibitions/selectExhibitionImages";
 import { normalizeFeedThumbIds } from "@/lib/feed/walk/exhibitionThumbs";
 import { supabase } from "./client";
 import type { ExhibitionWithCredits } from "@/lib/exhibitionCredits";
@@ -108,6 +109,34 @@ export type ExhibitionMediaBucketRow = {
   created_at: string;
 };
 
+/**
+ * Attach exhibition_media so every list card can call `selectExhibitionImages`.
+ * A failed read leaves the rows untouched; the selector then uses the saved cover.
+ */
+async function withExhibitionMedia(rows: ExhibitionWithCredits[]): Promise<ExhibitionWithCredits[]> {
+  if (rows.length === 0) return rows;
+  const ids = [...new Set(rows.map((row) => row.id).filter(Boolean))];
+  const { data, error } = await supabase
+    .from("exhibition_media")
+    .select(
+      "id, exhibition_id, type, bucket_title, storage_path, sort_order, media_kind, original_storage_path, created_at"
+    )
+    .in("exhibition_id", ids);
+  if (error || !data) return rows;
+  const byId = new Map<string, ExhibitionImageSource[]>();
+  for (const row of data as ExhibitionImageSource[]) {
+    const exhibitionId = row.exhibition_id;
+    if (!exhibitionId) continue;
+    const list = byId.get(exhibitionId) ?? [];
+    list.push(row);
+    byId.set(exhibitionId, list);
+  }
+  return rows.map((row) => ({
+    ...row,
+    exhibition_media: byId.get(row.id) ?? [],
+  }));
+}
+
 /** Fetch exhibitions by ids (with credits). Returns empty for invalid/empty ids. */
 export async function listExhibitionsByIds(ids: string[]): Promise<{
   data: ExhibitionWithCredits[];
@@ -199,7 +228,7 @@ export async function listMyExhibitions(
     }
   }
 
-  return { data: merged, error: null };
+  return { data: await withExhibitionMedia(merged), error: null };
 }
 
 /** Create an exhibition (project). Curator/host can be set explicitly; otherwise caller is curator (or forProfileId when acting as). */
@@ -512,7 +541,7 @@ export async function listExhibitionsForFeed(profileIds: string[]): Promise<{
   const withWorks = new Set((ewRows ?? []).map((r: { exhibition_id: string }) => r.exhibition_id));
   const filtered = merged.filter((e) => withWorks.has(e.id));
   const enriched = await enrichExhibitionsCoversFromWorks(filtered.slice(0, 30));
-  return { data: enriched, error: curatedRes.error ?? hostRes.error };
+  return { data: await withExhibitionMedia(enriched), error: curatedRes.error ?? hostRes.error };
 }
 
 export type ExhibitionCursor = { created_at: string; id: string };
@@ -574,7 +603,7 @@ export async function listExhibitionsForFollowingFeed(
       ? { created_at: slice[pageSize].created_at!, id: slice[pageSize].id }
       : null;
   const enrichedPage = await enrichExhibitionsCoversFromWorks(page);
-  return { data: enrichedPage, nextCursor: next, error: null };
+  return { data: await withExhibitionMedia(enrichedPage), nextCursor: next, error: null };
 }
 
 /**
@@ -722,7 +751,7 @@ export async function listPublicExhibitionsForFeed(
   const dataPage = hasMore ? result.slice(0, pageSize) : result;
   const enriched = await enrichExhibitionsCoversFromWorks(dataPage);
   return {
-    data: enriched,
+    data: await withExhibitionMedia(enriched),
     nextCursor: next,
     error: null,
   };
@@ -763,16 +792,16 @@ export async function listExhibitionsForProfile(profileId: string): Promise<{
     curated.sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime());
   }
   const myWorkIds = (worksRes.data ?? []).map((r: { id: string }) => r.id);
-  if (myWorkIds.length === 0) return { data: curated, error: curatedRes.error };
+  if (myWorkIds.length === 0) return { data: await withExhibitionMedia(curated), error: curatedRes.error };
   const { data: ewRows } = await supabase
     .from("exhibition_works")
     .select("exhibition_id")
     .in("work_id", myWorkIds);
   const participantIds = [...new Set((ewRows ?? []).map((r: { exhibition_id: string }) => r.exhibition_id))];
-  if (participantIds.length === 0) return { data: curated, error: curatedRes.error };
+  if (participantIds.length === 0) return { data: await withExhibitionMedia(curated), error: curatedRes.error };
   const curatedIds = new Set(curated.map((e) => e.id));
   const needFetch = participantIds.filter((id) => !curatedIds.has(id));
-  if (needFetch.length === 0) return { data: curated, error: curatedRes.error };
+  if (needFetch.length === 0) return { data: await withExhibitionMedia(curated), error: curatedRes.error };
   const { data: participantProjects } = await supabase
     .from("projects")
     .select(SELECT_WITH_CREDITS)
@@ -787,7 +816,7 @@ export async function listExhibitionsForProfile(profileId: string): Promise<{
     }
   }
   merged.sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime());
-  return { data: merged, error: null };
+  return { data: await withExhibitionMedia(merged), error: null };
 }
 
 /**

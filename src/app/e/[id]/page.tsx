@@ -11,14 +11,12 @@ import { getExhibitionBack } from "@/lib/exhibitionBack";
 import { entryReturnLinkProps } from "@/lib/nav/entryReturn";
 import { ExhibitionHostCuratorCredits } from "@/lib/exhibitionCredits";
 import { pickLocalizedTitle, pickLocalizedPreface, pickLocalizedVenueName } from "@/lib/i18n/pickLocalized";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import {
   ensureDefaultExhibitionMediaBuckets,
   getExhibitionById,
   listExhibitionMedia,
-  listExhibitionMediaBuckets,
   listWorksInExhibition,
-  groupExhibitionMediaByBucket,
-  type ExhibitionMediaBucketRow,
   type ExhibitionMediaRow,
   type ExhibitionRow,
   type ExhibitionWorkRow,
@@ -83,7 +81,6 @@ export default function PublicExhibitionPage() {
   const [works, setWorks] = useState<ExhibitionWorkRow[]>([]);
   const [artworks, setArtworks] = useState<ArtworkWithLikes[]>([]);
   const [media, setMedia] = useState<ExhibitionMediaRow[]>([]);
-  const [mediaBucketRows, setMediaBucketRows] = useState<ExhibitionMediaBucketRow[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
   const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -113,11 +110,10 @@ export default function PublicExhibitionPage() {
     setLoading(true);
     setError(null);
     await ensureDefaultExhibitionMediaBuckets(id);
-    const [exRes, worksRes, mediaRes, bucketRes, sessionRes] = await Promise.all([
+    const [exRes, worksRes, mediaRes, sessionRes] = await Promise.all([
       getExhibitionById(id),
       listWorksInExhibition(id),
       listExhibitionMedia(id),
-      listExhibitionMediaBuckets(id),
       getSession(),
     ]);
     const session = sessionRes?.data?.session;
@@ -138,7 +134,6 @@ export default function PublicExhibitionPage() {
     setExhibition(exRes.data);
     setWorks(worksRes.data ?? []);
     setMedia(mediaRes.data ?? []);
-    setMediaBucketRows(bucketRes.data ?? []);
     const isCuratorOrHost =
       !!uid &&
       (exRes.data.curator_id === uid || exRes.data.host_profile_id === uid);
@@ -166,30 +161,29 @@ export default function PublicExhibitionPage() {
     setLoading(false);
   }, [id, t]);
 
-  const mediaBuckets = useMemo(() => {
-    const all = groupExhibitionMediaByBucket(media, (k) => t(k), mediaBucketRows);
-    return all.filter((b) => b.items.length > 0);
-  }, [media, mediaBucketRows, t]);
-
   /**
-   * 2026-08-03 (Phase B redesign) — 탭 구조의 Exhibition Photos 패널이
-   * 받아 쓰는 flat 리스트. bucket 별 순서 → sort_order 순서 그대로 이어
-   * 붙임 (기존 캐러셀과 동일 순서). PDF row 는 `media_kind`/`original_storage_path`
-   * 을 함께 실어 패널이 아이콘 폴백/원본 열기를 처리할 수 있게 한다.
-   * bucket_title 은 아래 메타 라인 (예: "포스터", "전시전경") 표시용.
+   * Representative image is the poster. The photos tab is installation
+   * views only — the same `selectExhibitionImages` call the feed cards use.
+   * A poster is not put back into the tab when there is no installation view.
    */
+  const exhibitionImages = useMemo(
+    () =>
+      selectExhibitionImages({
+        media,
+        coverPaths: exhibition?.cover_image_paths,
+      }),
+    [media, exhibition?.cover_image_paths]
+  );
+
   const photoItems: PhotoTabItem[] = useMemo(
     () =>
-      mediaBuckets.flatMap((b) =>
-        b.items.map((m) => ({
-          id: m.id,
-          storage_path: m.storage_path,
-          media_kind: m.media_kind,
-          original_storage_path: m.original_storage_path,
-          bucket_title: b.title,
-        }))
-      ),
-    [mediaBuckets]
+      exhibitionImages.installationPhotos.map((m) => ({
+        id: m.id ?? m.storage_path ?? "",
+        storage_path: m.storage_path ?? "",
+        media_kind: m.media_kind === "pdf" ? "pdf" : "image",
+        original_storage_path: m.original_storage_path,
+      })),
+    [exhibitionImages.installationPhotos]
   );
 
   const byArtist = useMemo(() => {
@@ -266,8 +260,8 @@ export default function PublicExhibitionPage() {
           <header className="mb-10 grid gap-6 sm:grid-cols-[minmax(0,220px)_1fr] sm:items-start">
             <div className="relative aspect-[3/4] w-full overflow-hidden rounded-md border border-zinc-200 bg-zinc-100">
               <ExhibitionPosterTile
-                key={(exhibition.cover_image_paths ?? []).join("|")}
-                paths={exhibition.cover_image_paths ?? []}
+                key={exhibitionImages.representativePaths.join("|")}
+                paths={exhibitionImages.representativePaths}
                 alt={pickLocalizedTitle(exhibition, locale) || exhibition.title || ""}
               />
             </div>

@@ -8,6 +8,7 @@ import {
   getExhibitionHostCuratorLabel,
   type ExhibitionWithCredits,
 } from "@/lib/exhibitionCredits";
+import { selectExhibitionImages } from "@/lib/exhibitions/selectExhibitionImages";
 import { getArtworkImageUrl } from "@/lib/supabase/artworks";
 import { useT } from "@/lib/i18n/useT";
 import { pickLocalizedTitle } from "@/lib/i18n/pickLocalized";
@@ -29,7 +30,10 @@ export function ExploreExhibitionCard({ exhibition, locked = false }: Props) {
   const router = useRouter();
   const { t, locale } = useT();
 
-  const cover = (exhibition.cover_image_paths ?? [])[0] ?? null;
+  const cover = selectExhibitionImages({
+    media: exhibition.exhibition_media,
+    coverPaths: exhibition.cover_image_paths,
+  }).representativePath;
   const imageUrl = cover ? getArtworkImageUrl(cover, "medium") : null;
   const year = pickYear(exhibition);
   const curatorLine = getExhibitionHostCuratorLabel(exhibition, t, locale);

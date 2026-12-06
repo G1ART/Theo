@@ -3,6 +3,7 @@
  * Single source of truth for host/curator display across cards, detail pages, artwork pages.
  */
 
+import type { ExhibitionImageSource } from "@/lib/exhibitions/selectExhibitionImages";
 import type { ExhibitionRow } from "@/lib/supabase/exhibitions";
 import type { Locale } from "@/lib/i18n/locale";
 import { pickLocalizedDisplayName, pickLocalizedHostName } from "@/lib/i18n/pickLocalized";
@@ -36,6 +37,11 @@ export type ExhibitionWithCredits = ExhibitionRow & {
    * an N+1 fetch per row. `null` means "not fetched" (do not conflate with 0).
    */
   works_count?: number | null;
+  /**
+   * Display-only media rows used by `selectExhibitionImages`.
+   * Not a column on `projects`. Absent means the caller did not load media.
+   */
+  exhibition_media?: ExhibitionImageSource[] | null;
 };
 
 function displayName(

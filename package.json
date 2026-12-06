@@ -38,6 +38,7 @@
     "test:sprint7-1-principal-network": "tsx tests/sprint7-1-principal-network.test.ts",
     "test:auth-password-recovery": "tsx tests/auth-password-recovery.test.ts",
     "test:exhibition-cover-enrichment": "tsx tests/exhibition-cover-enrichment.test.ts",
+    "test:exhibition-images": "tsx tests/exhibition-images.test.ts",
     "test:ai-action-href-sanitize": "tsx tests/ai-action-href-sanitize.test.ts",
     "test:external-artist-name-everywhere": "tsx tests/external-artist-name-everywhere.test.ts",
     "test:external-artist-dedupe": "tsx tests/external-artist-dedupe.test.ts",
