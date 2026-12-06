@@ -5,9 +5,10 @@ import type { FeedModule } from "./types";
  * First paint of a walk page.
  *
  * Mobile shows a 2-column artwork block (four works) and, when the
- * chapter starts with one, the exhibition block under it. The rest of
- * the chapter stays off the first screen so those images wait for scroll.
- * A single long gallery is cut to the same four works.
+ * chapter starts with one, the exhibition block under it. That pair is
+ * only the opening paint. `later` is the rest of the same response and
+ * joins on the next frame, in full — a later scroll does not unlock
+ * the next two. A single long gallery is cut to the same four works.
  */
 export function splitFirstScreen(modules: readonly FeedModule[]): { visible: FeedModule[]; later: FeedModule[] } {
   if (modules.length === 0) return { visible: [], later: [] };
@@ -24,4 +25,12 @@ export function splitFirstScreen(modules: readonly FeedModule[]): { visible: Fee
   }
   const cut = Math.min(2, modules.length);
   return { visible: modules.slice(0, cut), later: modules.slice(cut) };
+}
+
+/**
+ * Modules already in the first response, past the opening paint.
+ * Every one of them joins the list. This does not take the next two.
+ */
+export function openingContinuation(later: readonly FeedModule[]): FeedModule[] {
+  return later.slice();
 }

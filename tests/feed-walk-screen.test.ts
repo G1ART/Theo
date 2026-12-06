@@ -4,7 +4,8 @@ import { feedWalkLane, normalizeFeedTab } from "../src/lib/feed/feedTab";
 import {
   appendWalkModules,
   nextWalkBatchAction,
-  shouldAttachNextWalkBatch,
+  pagesStillBelowFold,
+  shouldPrefetchWalkPage,
   startsNewWalkRequest,
   walkCursorAfterAttach,
   walkCursorToRequest,
@@ -12,10 +13,12 @@ import {
   walkLoadingCopyVisible,
   walkModuleImageWarm,
   walkNextBatchLeadPx,
+  walkPagesAhead,
   walkSentinelRootMargin,
   WALK_PAGE_RETRY_MS,
+  WALK_PREFETCH_PAGES,
 } from "../src/lib/feed/walk/paging";
-import { splitFirstScreen } from "../src/lib/feed/walk/screen";
+import { openingContinuation, splitFirstScreen } from "../src/lib/feed/walk/screen";
 import type { FeedModule } from "../src/lib/feed/walk/types";
 
 function work(id: string) {
@@ -80,11 +83,42 @@ assert.deepEqual(
 assert.equal(chapter.visible[0]?.type === "artwork_gallery" ? chapter.visible[0].works.length : 0, 4);
 assert.equal(chapter.later.length, 2);
 
+const six = splitFirstScreen([
+  gallery("works", 4),
+  exhibition("show"),
+  gallery("curated", 4),
+  gallery("artist", 4),
+  gallery("more", 4),
+  gallery("tail", 4),
+]);
+assert.equal(six.visible.length, 2);
+assert.deepEqual(
+  six.visible.map((module) => module.key),
+  ["works", "show"]
+);
+assert.equal(six.later.length, 4);
+assert.equal(openingContinuation(six.later).length, six.later.length);
+assert.deepEqual(
+  openingContinuation(six.later).map((module) => module.key),
+  ["curated", "artist", "more", "tail"]
+);
+const joined = appendWalkModules(six.visible, openingContinuation(six.later));
+assert.equal(joined.length, 6);
+assert.equal(joined.length - six.visible.length, six.later.length);
+assert.notEqual(joined.length - six.visible.length, 2);
+assert.deepEqual(
+  joined.map((module) => module.key),
+  ["works", "show", "curated", "artist", "more", "tail"]
+);
+
 const long = splitFirstScreen([gallery("only", 24)]);
 assert.equal(long.visible.length, 1);
 assert.equal(long.visible[0]?.type === "artwork_gallery" ? long.visible[0].works.length : 0, 4);
 assert.equal(long.later.length, 1);
 assert.equal(long.later[0]?.type === "artwork_gallery" ? long.later[0].works.length : 0, 20);
+const longJoined = appendWalkModules(long.visible, openingContinuation(long.later));
+assert.equal(longJoined.length, 2);
+assert.equal(longJoined[1]?.type === "artwork_gallery" ? longJoined[1].works.length : 0, 20);
 
 const cases: { path: string; search: string; signedIn: boolean; lane: string | null }[] = [
   { path: "/", search: "", signedIn: false, lane: "public" },
@@ -121,46 +155,20 @@ assert.equal(lead, viewport * 2);
 assert.equal(walkSentinelRootMargin(viewport), "0px 0px 1600px 0px");
 assert.equal(walkSentinelRootMargin(viewport).startsWith("0px 0px"), true);
 
-const opening = {
-  scrollY: 0,
-  sentinelTop: viewport + 80,
-  viewportHeight: viewport,
-  hasDeferred: true,
-  hasCursor: true,
-  busy: false,
-};
-assert.equal(shouldAttachNextWalkBatch(opening), false);
-assert.equal(shouldAttachNextWalkBatch({ ...opening, scrollY: 12 }), true);
-assert.equal(shouldAttachNextWalkBatch({ ...opening, sentinelTop: viewport }), true);
-assert.equal(shouldAttachNextWalkBatch({ ...opening, sentinelTop: 100 }), true);
-assert.equal(
-  shouldAttachNextWalkBatch({
-    ...opening,
-    scrollY: 400,
-    sentinelTop: viewport + lead,
-    hasDeferred: false,
-  }),
-  true
-);
-assert.equal(
-  shouldAttachNextWalkBatch({
-    ...opening,
-    scrollY: 400,
-    sentinelTop: viewport + lead + 1,
-    hasDeferred: false,
-  }),
-  false
-);
-assert.equal(shouldAttachNextWalkBatch({ ...opening, scrollY: 400, busy: true }), false);
-assert.equal(
-  shouldAttachNextWalkBatch({ ...opening, scrollY: 400, hasDeferred: false, hasCursor: false }),
-  false
-);
+assert.equal(WALK_PREFETCH_PAGES, 2);
+assert.equal(shouldPrefetchWalkPage(0), true);
+assert.equal(shouldPrefetchWalkPage(1), true);
+assert.equal(shouldPrefetchWalkPage(2), false);
+assert.equal(walkPagesAhead(1, 1, 0), 2);
+const aheadLine = viewport + lead;
+assert.equal(pagesStillBelowFold({ markerTops: [900, 2000], viewportHeight: viewport }), 0);
+assert.equal(pagesStillBelowFold({ markerTops: [aheadLine], viewportHeight: viewport }), 0);
+assert.equal(pagesStillBelowFold({ markerTops: [aheadLine + 1, 5000], viewportHeight: viewport }), 2);
+assert.equal(pagesStillBelowFold({ markerTops: [1000, aheadLine + 1], viewportHeight: viewport }), 1);
+assert.equal(pagesStillBelowFold({ markerTops: [-20, 400], viewportHeight: viewport }), 0);
+assert.equal(pagesStillBelowFold({ markerTops: [null, 100], viewportHeight: viewport }), 1);
 
 const ready = {
-  scrollY: 400,
-  sentinelTop: 900,
-  viewportHeight: viewport,
   hasDeferred: false,
   cursor: "page-2" as string | null,
   inflightCursor: null as string | null,
@@ -169,9 +177,11 @@ const ready = {
   holdingForPaint: false,
   now: 5_000,
   retryAfter: 0,
+  pagesAhead: 0,
 };
 const firstAsk = nextWalkBatchAction(ready);
 assert.equal(firstAsk.type, "fetch");
+assert.equal(firstAsk.type === "fetch" ? firstAsk.cursor : "", "page-2");
 assert.equal(startsNewWalkRequest(firstAsk), true);
 const samePage = nextWalkBatchAction({ ...ready, inflightCursor: "page-2" });
 assert.equal(samePage.type, "wait");
@@ -189,23 +199,12 @@ assert.equal(
   }),
   false
 );
-assert.equal(
-  nextWalkBatchAction({
-    ...ready,
-    scrollY: 0,
-    sentinelTop: viewport + 80,
-    readyCursor: "page-2",
-  }).type,
-  "wait"
-);
-const scrolledBack = nextWalkBatchAction({
-  ...ready,
-  scrollY: 2400,
-  sentinelTop: viewport * 6,
-  readyCursor: "page-2",
-});
-assert.equal(scrolledBack.type, "wait");
-assert.equal(startsNewWalkRequest(scrolledBack), false);
+// Received pages join before the fold reaches them. Two pages already
+// ahead do not open a third, and scrolling back does not ask again.
+assert.equal(nextWalkBatchAction({ ...ready, readyCursor: "page-2", pagesAhead: 2 }).type, "append-ready");
+assert.equal(nextWalkBatchAction({ ...ready, pagesAhead: 2 }).type, "wait");
+assert.equal(startsNewWalkRequest(nextWalkBatchAction({ ...ready, pagesAhead: 2 })), false);
+assert.equal(nextWalkBatchAction({ ...ready, pagesAhead: 1 }).type, "fetch");
 assert.equal(
   walkLoadingCopyVisible({
     feedVisible: true,
@@ -242,8 +241,20 @@ assert.equal(
     mountCursor: "page-2",
     inflightCursor: null,
     readyCursor: null,
+    pagesAhead: 1,
   }),
   "page-3"
+);
+assert.equal(
+  walkFollowupCursor({
+    requestedCursor: "page-2",
+    nextCursor: "page-3",
+    mountCursor: "page-2",
+    inflightCursor: null,
+    readyCursor: null,
+    pagesAhead: 2,
+  }),
+  null
 );
 assert.equal(
   walkFollowupCursor({
@@ -252,6 +263,7 @@ assert.equal(
     mountCursor: "page-2",
     inflightCursor: null,
     readyCursor: null,
+    pagesAhead: 0,
   }),
   null
 );
@@ -262,6 +274,7 @@ assert.equal(
     mountCursor: "page-2",
     inflightCursor: "page-3",
     readyCursor: null,
+    pagesAhead: 1,
   }),
   null
 );
@@ -271,6 +284,7 @@ assert.equal(
     inflightCursor: null,
     readyCursor: null,
     bufferedNextCursor: null,
+    pagesAhead: 1,
   }),
   "page-3"
 );
@@ -280,8 +294,19 @@ assert.equal(
     inflightCursor: null,
     readyCursor: "page-3",
     bufferedNextCursor: "page-4",
+    pagesAhead: 1,
   }),
   "page-4"
+);
+assert.equal(
+  walkCursorAfterAttach({
+    nextCursor: "page-3",
+    inflightCursor: null,
+    readyCursor: "page-3",
+    bufferedNextCursor: "page-4",
+    pagesAhead: 2,
+  }),
+  null
 );
 assert.equal(
   walkCursorAfterAttach({
@@ -289,18 +314,128 @@ assert.equal(
     inflightCursor: "page-3",
     readyCursor: null,
     bufferedNextCursor: null,
+    pagesAhead: 1,
   }),
   null
 );
 assert.equal(nextWalkBatchAction({ ...ready, hasDeferred: true }).type, "append-deferred");
+assert.equal(nextWalkBatchAction({ ...ready, hasDeferred: true, pagesAhead: 2 }).type, "append-deferred");
 assert.equal(nextWalkBatchAction({ ...ready, now: 1_000, retryAfter: 1_000 + WALK_PAGE_RETRY_MS }).type, "wait");
+assert.equal(
+  nextWalkBatchAction({
+    ...ready,
+    hasDeferred: true,
+    now: 1_000,
+    retryAfter: 1_000 + WALK_PAGE_RETRY_MS,
+  }).type,
+  "append-deferred"
+);
 assert.equal(nextWalkBatchAction({ ...ready, now: WALK_PAGE_RETRY_MS, retryAfter: WALK_PAGE_RETRY_MS }).type, "fetch");
 assert.equal(nextWalkBatchAction({ ...ready, holdingForPaint: true }).type, "wait");
-assert.equal(nextWalkBatchAction({ ...ready, scrollY: 0, sentinelTop: viewport + 50 }).type, "wait");
-assert.equal(nextWalkBatchAction({ ...ready, scrollY: 0, sentinelTop: viewport }).type, "fetch");
+assert.equal(nextWalkBatchAction({ ...ready, hasDeferred: true, holdingForPaint: true }).type, "wait");
 assert.equal(walkCursorToRequest("page-2", "page-2"), null);
 assert.equal(walkCursorToRequest("page-2", null), "page-2");
 assert.equal(walkCursorToRequest(null, null), null);
+
+// One drain joins every module already in hand, then keeps two server
+// pages ahead. It never stops after two blocks, and it does not open a third page.
+{
+  const pages = {
+    p1: ["p1a", "p1b", "p1c", "p1d", "p1e", "p1f"],
+    p2: ["p2a", "p2b", "p2c", "p2d"],
+    p3: ["p3a", "p3b"],
+  } as const;
+  const nextOf = (cursor: string | null) => (cursor === "p1" ? "p2" : cursor === "p2" ? "p3" : null);
+  let mounted = six.visible.map((module) => module.key);
+  let later = openingContinuation(six.later).map((module) => module.key);
+  let below = 0;
+  const buffered = new Set<string>();
+  let inflight: string | null = null;
+  let cursor: string | null = "p1";
+  const fetched: string[] = [];
+  const readyCount = () => {
+    if (!cursor || !buffered.has(cursor)) return 0;
+    const follow = nextOf(cursor);
+    return follow && buffered.has(follow) ? 2 : 1;
+  };
+  const drain = () => {
+    const before = mounted.length;
+    for (let step = 0; step < 8; step += 1) {
+      const action = nextWalkBatchAction({
+        hasDeferred: later.length > 0,
+        cursor,
+        inflightCursor: inflight,
+        readyCursor: cursor && buffered.has(cursor) ? cursor : null,
+        busy: false,
+        holdingForPaint: false,
+        now: 5_000,
+        retryAfter: 0,
+        pagesAhead: walkPagesAhead(below, readyCount(), inflight ? 1 : 0),
+      });
+      if (action.type === "wait" || action.type === "fetch") {
+        if (action.type === "fetch" && !fetched.includes(action.cursor) && inflight !== action.cursor) {
+          fetched.push(action.cursor);
+          inflight = action.cursor;
+        }
+        break;
+      }
+      if (action.type === "append-deferred") {
+        mounted = [...mounted, ...later];
+        later = [];
+        continue;
+      }
+      const page = pages[cursor as "p1" | "p2"];
+      if (!page) break;
+      mounted = [...mounted, ...page];
+      below += 1;
+      buffered.delete(cursor!);
+      cursor = nextOf(cursor);
+    }
+    const added = mounted.length - before;
+    assert.notEqual(added, 2);
+    return added;
+  };
+  assert.equal(
+    nextWalkBatchAction({
+      hasDeferred: true,
+      cursor,
+      inflightCursor: null,
+      readyCursor: null,
+      busy: false,
+      holdingForPaint: true,
+      now: 5_000,
+      retryAfter: 0,
+      pagesAhead: 0,
+    }).type,
+    "wait"
+  );
+  assert.equal(drain(), six.later.length);
+  assert.deepEqual(mounted, ["works", "show", "curated", "artist", "more", "tail"]);
+  assert.deepEqual(fetched, ["p1"]);
+  buffered.add("p1");
+  inflight = null;
+  drain();
+  assert.equal(below, 1);
+  assert.deepEqual(fetched, ["p1", "p2"]);
+  assert.equal(mounted.filter((key) => key.startsWith("p1")).length, 6);
+  buffered.add("p2");
+  inflight = null;
+  drain();
+  assert.equal(below, 2);
+  assert.deepEqual(fetched, ["p1", "p2"]);
+  assert.equal(fetched.includes("p3"), false);
+  assert.equal(mounted.filter((key) => key.startsWith("p2")).length, 4);
+  const stayed = mounted.slice();
+  below = 2;
+  drain();
+  assert.deepEqual(mounted, stayed);
+  assert.deepEqual(fetched, ["p1", "p2"]);
+  below = 1;
+  drain();
+  assert.deepEqual(fetched, ["p1", "p2", "p3"]);
+  assert.equal(fetched.filter((cursor) => cursor === "p1").length, 1);
+  assert.equal(fetched.filter((cursor) => cursor === "p2").length, 1);
+}
 
 const shown = [gallery("a", 1), gallery("b", 1)];
 assert.equal(appendWalkModules(shown, []), shown);

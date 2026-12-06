@@ -2,20 +2,16 @@ import { keepVisibleModules } from "./content";
 import type { FeedModule } from "./types";
 
 /**
- * Viewports of feed kept mounted ahead of the fold.
- * A room that is already received is attached this far before the end.
- * The request starts when that room's cursor is known, so the attach
- * does not wait on the network and does not announce a load.
+ * Server pages kept fetched beyond the fold.
+ * The page after a single buffered one is opened too. A third stays closed.
  */
-export const WALK_NEXT_BATCH_SCREENS = 2;
+export const WALK_PREFETCH_PAGES = 2;
 
 /**
- * The opening paint stays the first screen when that screen already
- * overflows. Two viewports of lead would otherwise include the sentinel
- * immediately. If the end is already on screen, there is nothing to
- * scroll, so the next batch still attaches.
+ * Minimum lead, in viewports, between the fold and the mounted end.
+ * Received modules are mounted past this lead instead of waiting there.
  */
-export const WALK_OPENING_SCROLL_PX = 12;
+export const WALK_NEXT_BATCH_SCREENS = 2;
 
 /** A failed page can be asked again after this, without touching the pages already shown. */
 export const WALK_PAGE_RETRY_MS = 1200;
@@ -33,20 +29,33 @@ export function walkSentinelRootMargin(viewportHeight: number): string {
   return `0px 0px ${walkNextBatchLeadPx(viewportHeight)}px 0px`;
 }
 
-export function shouldAttachNextWalkBatch(input: {
-  scrollY: number;
-  sentinelTop: number;
+/**
+ * Pages that still start more than two screens below the fold.
+ * A page already inside that lead does not count, so the next one opens
+ * while the reader still has the lead plus the pages beyond it.
+ * A marker that has not been laid out yet was attached under the list,
+ * so it still counts.
+ */
+export function pagesStillBelowFold(input: {
+  markerTops: readonly (number | null)[];
   viewportHeight: number;
-  hasDeferred: boolean;
-  hasCursor: boolean;
-  busy: boolean;
-}): boolean {
-  if (input.busy) return false;
-  if (!input.hasDeferred && !input.hasCursor) return false;
+}): number {
   const height = Number.isFinite(input.viewportHeight) && input.viewportHeight > 0 ? input.viewportHeight : 800;
-  const endIsOnScreen = input.sentinelTop <= height;
-  if (!endIsOnScreen && input.scrollY < WALK_OPENING_SCROLL_PX) return false;
-  return input.sentinelTop <= height + walkNextBatchLeadPx(height);
+  const line = height + walkNextBatchLeadPx(height);
+  let ahead = 0;
+  for (const top of input.markerTops) {
+    if (top == null || top > line) ahead += 1;
+  }
+  return ahead;
+}
+
+/** Mounted-below + received-not-mounted + the request already open. */
+export function walkPagesAhead(mountedBelowFold: number, ready: number, inflight: number): number {
+  return Math.max(0, mountedBelowFold) + Math.max(0, ready) + Math.max(0, inflight);
+}
+
+export function shouldPrefetchWalkPage(pagesAhead: number): boolean {
+  return pagesAhead < WALK_PREFETCH_PAGES;
 }
 
 export type WalkBatchAction =
@@ -55,41 +64,32 @@ export type WalkBatchAction =
   | { type: "append-ready" }
   | { type: "fetch"; cursor: string };
 
+/**
+ * Join everything already received, then open another server page only
+ * while fewer than two sit ahead of the fold.
+ *
+ * Scroll position is not an input. A step never reveals a pair and waits.
+ */
 export function nextWalkBatchAction(input: {
-  scrollY: number;
-  sentinelTop: number;
-  viewportHeight: number;
   hasDeferred: boolean;
   cursor: string | null;
   inflightCursor: string | null;
-  /** Cursor whose page is already received and waiting to be attached. */
   readyCursor: string | null;
   busy: boolean;
   holdingForPaint: boolean;
   now: number;
   retryAfter: number;
+  pagesAhead: number;
 }): WalkBatchAction {
   if (input.holdingForPaint || input.busy) return { type: "wait" };
-  if (input.now < input.retryAfter) return { type: "wait" };
-  if (
-    !shouldAttachNextWalkBatch({
-      scrollY: input.scrollY,
-      sentinelTop: input.sentinelTop,
-      viewportHeight: input.viewportHeight,
-      hasDeferred: input.hasDeferred,
-      hasCursor: Boolean(input.cursor),
-      busy: false,
-    })
-  ) {
-    return { type: "wait" };
-  }
   if (input.hasDeferred) return { type: "append-deferred" };
-  if (!input.cursor) return { type: "wait" };
-  if (input.readyCursor === input.cursor) return { type: "append-ready" };
-  // The room is already on the way. Scrolling must not open another request
-  // or a loading line; the arrival attaches it.
+  if (input.cursor && input.readyCursor === input.cursor) return { type: "append-ready" };
+  if (input.now < input.retryAfter) return { type: "wait" };
+  if (!shouldPrefetchWalkPage(input.pagesAhead)) return { type: "wait" };
   if (input.inflightCursor) return { type: "wait" };
-  return { type: "fetch", cursor: input.cursor };
+  const cursor = walkCursorToRequest(input.cursor, null, input.readyCursor);
+  if (!cursor) return { type: "wait" };
+  return { type: "fetch", cursor };
 }
 
 /** True only when this action should open a request that is not already in flight. */
@@ -109,8 +109,9 @@ export function walkCursorToRequest(
 }
 
 /**
- * After a room arrives, open the one after it only while this room is
- * still the next to mount. A room that arrived early does not pull a third.
+ * After a page arrives, open the one after it only while that page is
+ * still the next to mount and two pages are not already ahead.
+ * A page that arrived early does not pull a third.
  */
 export function walkFollowupCursor(input: {
   requestedCursor: string;
@@ -118,21 +119,26 @@ export function walkFollowupCursor(input: {
   mountCursor: string | null;
   inflightCursor: string | null;
   readyCursor: string | null;
+  pagesAhead: number;
 }): string | null {
   if (input.requestedCursor !== input.mountCursor) return null;
+  if (!shouldPrefetchWalkPage(input.pagesAhead)) return null;
   return walkCursorToRequest(input.nextCursor, input.inflightCursor, input.readyCursor);
 }
 
 /**
- * The room that was just mounted already has a follower. Request that
- * follower when it is not in hand, or the one after it when it is.
+ * The page that was just mounted already has a follower. Request that
+ * follower when it is not in hand, or the one after it when it is,
+ * until two pages sit ahead of the fold.
  */
 export function walkCursorAfterAttach(input: {
   nextCursor: string | null;
   inflightCursor: string | null;
   readyCursor: string | null;
   bufferedNextCursor: string | null;
+  pagesAhead: number;
 }): string | null {
+  if (!shouldPrefetchWalkPage(input.pagesAhead)) return null;
   const immediate = walkCursorToRequest(input.nextCursor, input.inflightCursor, input.readyCursor);
   if (immediate) return immediate;
   if (!input.nextCursor || input.readyCursor !== input.nextCursor) return null;
@@ -141,7 +147,7 @@ export function walkCursorAfterAttach(input: {
 
 /**
  * The walk does not insert "loading the next room" into the scroll.
- * A room already received, a scroll back across mounted modules, and a
+ * A page already received, a scroll back across mounted modules, and a
  * slow end all stay quiet. The end sentinel is a fixed spacer.
  */
 export function walkLoadingCopyVisible(input: {

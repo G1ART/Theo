@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { EmptyState, FeedGridSkeleton } from "@/components/ds";
 import { readPersistedAuth } from "@/lib/feed/walk/boot";
@@ -8,15 +8,16 @@ import { keepVisibleModules } from "@/lib/feed/walk/content";
 import {
   appendWalkModules,
   nextWalkBatchAction,
+  pagesStillBelowFold,
   startsNewWalkRequest,
-  walkCursorAfterAttach,
   walkCursorToRequest,
   walkFollowupCursor,
   walkModuleImageWarm,
+  walkPagesAhead,
   walkSentinelRootMargin,
   WALK_PAGE_RETRY_MS,
 } from "@/lib/feed/walk/paging";
-import { splitFirstScreen } from "@/lib/feed/walk/screen";
+import { openingContinuation, splitFirstScreen } from "@/lib/feed/walk/screen";
 import type { FeedModule, WalkLane, WalkPage } from "@/lib/feed/walk/types";
 import { readFeedSnapshot, saveFeedSnapshot } from "@/lib/feed/scrollSnapshot";
 import {
@@ -89,6 +90,9 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   const attachRef = useRef<() => void>(() => {});
   const retryTimerRef = useRef(0);
   const laterRef = useRef<FeedModule[]>([]);
+  const pageStartsRef = useRef<number[]>([]);
+  const markerRefs = useRef<Map<number, HTMLDivElement | null>>(new Map());
+  const belowFoldRef = useRef(0);
   const modulesRef = useRef<FeedModule[]>(boot?.modules ?? []);
   modulesRef.current = modules;
   const awaitPaintRef = useRef(false);
@@ -163,16 +167,23 @@ export function FeedWalk({ userId, lane, sort }: Props) {
           settle();
           readyRef.current.set(request, page);
           const nextCursor = page.nextCursor === request ? null : page.nextCursor;
+          // The opening frame stays the first screen. The page after this
+          // one can still be requested so two pages are in hand when it ends.
+          if (awaitPaintRef.current) {
+            const mount = cursorRef.current;
+            const ready = mount && readyRef.current.has(mount) ? 1 : 0;
+            const follow = walkFollowupCursor({
+              requestedCursor: request,
+              nextCursor,
+              mountCursor: mount,
+              inflightCursor: inflightRef.current?.cursor ?? null,
+              readyCursor: nextCursor && readyRef.current.has(nextCursor) ? nextCursor : null,
+              pagesAhead: walkPagesAhead(belowFoldRef.current, ready, inflightRef.current ? 1 : 0),
+            });
+            if (follow) prefetchRef.current(follow);
+            return;
+          }
           attachRef.current();
-          if (cursorRef.current !== request) return;
-          const follow = walkFollowupCursor({
-            requestedCursor: request,
-            nextCursor,
-            mountCursor: cursorRef.current,
-            inflightCursor: inflightRef.current?.cursor ?? null,
-            readyCursor: nextCursor && readyRef.current.has(nextCursor) ? nextCursor : null,
-          });
-          if (follow) prefetchRef.current(follow);
         },
         () => {
           if (seq !== fetchSeqRef.current) return;
@@ -238,6 +249,9 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     window.clearTimeout(retryTimerRef.current);
     readyRef.current.clear();
     inflightRef.current = null;
+    pageStartsRef.current = [];
+    markerRefs.current.clear();
+    belowFoldRef.current = 0;
     const saved = readWalkSnap(snapshotKey, userId);
     if (saved) {
       laterRef.current = [];
@@ -266,7 +280,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     void requestPage(null)
       .then((page) => {
         if (seq !== fetchSeqRef.current) return;
-        laterRef.current = [];
+        awaitPaintRef.current = true;
         setModules(showFirst(page));
         cursorRef.current = page.nextCursor;
         setHasMore(laterRef.current.length > 0 || (Boolean(page.nextCursor) && page.modules.length > 0));
@@ -288,110 +302,126 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   }, [requestPage, showFirst, snapshotKey, userId]);
 
   const attachNear = useCallback(() => {
-    for (let step = 0; step < 3; step += 1) {
-      const el = sentinelRef.current;
-      if (!el) return;
+    if (awaitPaintRef.current) return;
+    let current = modulesRef.current;
+    let changed = false;
+    const mountedCursors = new Set<string>();
+    const readyCount = () => {
+      const cursor = cursorRef.current;
+      if (!cursor || !readyRef.current.has(cursor)) return 0;
+      let count = 1;
+      const page = readyRef.current.get(cursor);
+      const follow = page && page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      if (follow && readyRef.current.has(follow)) count += 1;
+      return count;
+    };
+    for (let step = 0; step < 8; step += 1) {
       const cursor = cursorRef.current;
       const action = nextWalkBatchAction({
-        scrollY: window.scrollY,
-        sentinelTop: el.getBoundingClientRect().top,
-        viewportHeight: window.innerHeight || 800,
         hasDeferred: laterRef.current.length > 0,
         cursor,
         inflightCursor: inflightRef.current?.cursor ?? null,
         readyCursor: cursor && readyRef.current.has(cursor) ? cursor : null,
         busy: false,
-        holdingForPaint: awaitPaintRef.current,
+        holdingForPaint: false,
         now: Date.now(),
         retryAfter: retryAfterRef.current,
+        pagesAhead: walkPagesAhead(belowFoldRef.current, readyCount(), inflightRef.current ? 1 : 0),
       });
-      if (action.type === "wait") return;
+      if (action.type === "wait") break;
       if (action.type === "append-deferred") {
-        const extra = laterRef.current;
+        const extra = openingContinuation(laterRef.current);
         laterRef.current = [];
-        const next = appendWalkModules(modulesRef.current, extra);
-        if (next !== modulesRef.current) {
-          awaitPaintRef.current = true;
-          modulesRef.current = next;
-          setModules(next);
+        const next = appendWalkModules(current, extra);
+        if (next !== current) {
+          current = next;
+          changed = true;
         }
         if (!cursorRef.current) setHasMore(false);
-        else prefetchRef.current(cursorRef.current);
-        return;
+        continue;
       }
       if (action.type === "append-ready") {
-        if (!cursor) return;
+        if (!cursor || mountedCursors.has(cursor)) break;
+        mountedCursors.add(cursor);
         const page = readyRef.current.get(cursor);
-        if (!page) return;
+        if (!page) break;
         readyRef.current.delete(cursor);
         const nextCursor = page.nextCursor === cursor ? null : page.nextCursor;
-        const appended = appendWalkModules(modulesRef.current, page.modules);
+        const start = current.length;
+        const appended = appendWalkModules(current, page.modules);
         cursorRef.current = nextCursor;
         setHasMore(Boolean(nextCursor) && page.modules.length > 0);
         retryAfterRef.current = 0;
         if (errorRef.current) markError(false);
-        const buffered = nextCursor ? readyRef.current.get(nextCursor) : undefined;
-        const ahead = walkCursorAfterAttach({
-          nextCursor,
-          inflightCursor: inflightRef.current?.cursor ?? null,
-          readyCursor: buffered ? nextCursor : null,
-          bufferedNextCursor: buffered && buffered.nextCursor !== nextCursor ? buffered.nextCursor : null,
-        });
-        if (ahead) prefetchRef.current(ahead);
-        if (appended !== modulesRef.current) {
-          awaitPaintRef.current = true;
-          modulesRef.current = appended;
-          setModules(appended);
-          return;
+        if (appended !== current) {
+          if (appended.length > start) {
+            pageStartsRef.current.push(start);
+            belowFoldRef.current += 1;
+          }
+          current = appended;
+          changed = true;
         }
-        if (!nextCursor || page.modules.length === 0) return;
+        if (!nextCursor || page.modules.length === 0) break;
         continue;
       }
       if (action.type === "fetch" && startsNewWalkRequest(action)) prefetchRef.current(action.cursor);
-      return;
+      break;
+    }
+    if (changed) {
+      modulesRef.current = current;
+      setModules(current);
     }
   }, [markError]);
 
   attachRef.current = attachNear;
 
   useEffect(() => {
+    const opening = awaitPaintRef.current;
     awaitPaintRef.current = false;
-    if (!hasMore) return;
-    const el = sentinelRef.current;
-    if (!el) return;
+    if (!hasMore && laterRef.current.length === 0) return;
     let frame = 0;
-    const approach = () => {
-      const cursor = cursorRef.current;
-      const deferred = laterRef.current.length > 0;
-      const ready = Boolean(cursor && readyRef.current.has(cursor));
-      if (!deferred && !ready) {
-        if (!cursor || inflightRef.current?.cursor === cursor) return false;
-        if (Date.now() < retryAfterRef.current) return false;
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      const starts = pageStartsRef.current;
+      if (starts.length > 0) {
+        belowFoldRef.current = pagesStillBelowFold({
+          markerTops: starts.map((index) => {
+            const el = markerRefs.current.get(index);
+            return el ? el.getBoundingClientRect().top : null;
+          }),
+          viewportHeight: window.innerHeight || 800,
+        });
       }
-      return true;
+      attachRef.current();
     };
-    const tryLoad = () => {
-      if (!approach()) return;
-      if (frame) return;
+    // The first screen has already painted. Join the rest of that
+    // response before the next paint, without waiting for a scroll.
+    if (opening) run();
+    const schedule = () => {
+      if (cancelled || frame) return;
       frame = window.requestAnimationFrame(() => {
         frame = 0;
-        if (!approach()) return;
-        attachRef.current();
+        run();
       });
     };
-    const obs = new IntersectionObserver(tryLoad, {
-      root: null,
-      rootMargin: walkSentinelRootMargin(window.innerHeight || 800),
-      threshold: 0,
-    });
-    obs.observe(el);
-    window.addEventListener("scroll", tryLoad, { passive: true });
-    window.addEventListener("resize", tryLoad);
-    tryLoad();
+    const el = sentinelRef.current;
+    const obs = el
+      ? new IntersectionObserver(schedule, {
+          root: null,
+          rootMargin: walkSentinelRootMargin(window.innerHeight || 800),
+          threshold: 0,
+        })
+      : null;
+    if (el && obs) obs.observe(el);
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    if (!opening) schedule();
     return () => {
-      obs.disconnect();
-      window.removeEventListener("scroll", tryLoad);
-      window.removeEventListener("resize", tryLoad);
+      cancelled = true;
+      obs?.disconnect();
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
       if (frame) window.cancelAnimationFrame(frame);
     };
   }, [hasMore, modules.length]);
@@ -455,6 +485,9 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       laterRef.current = [];
       readyRef.current.clear();
       inflightRef.current = null;
+      pageStartsRef.current = [];
+      markerRefs.current.clear();
+      belowFoldRef.current = 0;
       awaitPaintRef.current = false;
       retryAfterRef.current = 0;
       window.clearTimeout(retryTimerRef.current);
@@ -466,6 +499,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
       void requestPage(null)
         .then((page) => {
           if (seq !== fetchSeqRef.current) return;
+          awaitPaintRef.current = true;
           setModules(showFirst(page));
           cursorRef.current = page.nextCursor;
           setHasMore(laterRef.current.length > 0 || (Boolean(page.nextCursor) && page.modules.length > 0));
@@ -497,6 +531,10 @@ export function FeedWalk({ userId, lane, sort }: Props) {
             fetchSeqRef.current += 1;
             readyRef.current.clear();
             inflightRef.current = null;
+            pageStartsRef.current = [];
+            markerRefs.current.clear();
+            belowFoldRef.current = 0;
+            laterRef.current = [];
             awaitPaintRef.current = false;
             retryAfterRef.current = 0;
             window.clearTimeout(retryTimerRef.current);
@@ -506,6 +544,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
             void requestPage(null)
               .then((page) => {
                 if (seq !== fetchSeqRef.current) return;
+                awaitPaintRef.current = true;
                 setModules(showFirst(page));
                 cursorRef.current = page.nextCursor;
                 setHasMore(laterRef.current.length > 0 || (Boolean(page.nextCursor) && page.modules.length > 0));
@@ -543,14 +582,25 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   return (
     <div>
       {modules.map((module, index) => (
-        <WalkModuleView
-          key={module.key}
-          module={module}
-          userId={userId}
-          lane={lane}
-          eager={index === 0}
-          warm={walkModuleImageWarm(index, modules.length)}
-        />
+        <Fragment key={module.key}>
+          {pageStartsRef.current.includes(index) ? (
+            <div
+              ref={(node) => {
+                if (node) markerRefs.current.set(index, node);
+                else markerRefs.current.delete(index);
+              }}
+              className="h-0 overflow-hidden"
+              aria-hidden
+            />
+          ) : null}
+          <WalkModuleView
+            module={module}
+            userId={userId}
+            lane={lane}
+            eager={index === 0}
+            warm={walkModuleImageWarm(index, modules.length)}
+          />
+        </Fragment>
       ))}
       {hasMore && <div ref={sentinelRef} className="h-8" />}
       {error && modules.length > 0 && (
