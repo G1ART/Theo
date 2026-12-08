@@ -45,6 +45,8 @@ const EXH_CAP = 10;
 const OPTIONAL_MS = 650;
 /** First page only. The catalog keeps the first 24 works either way; 80 rows were fetched and dropped. */
 const SCREEN_CATALOG_BATCH = 24;
+/** Twelve desktop modules, three works each, once the exhibition chapters run out. */
+const DESKTOP_CATALOG_WANT = 36;
 
 export type WalkLoadTiming = { ms: number; waves: number[]; skipped: string[] };
 
@@ -123,6 +125,8 @@ export async function loadWalkPools(
     locale: Locale;
     cursor?: WalkCursor | null;
     lane?: WalkLane;
+    /** Desktop walk. The first request loads a catalog large enough for one long page. */
+    desktop?: boolean;
   }
 ): Promise<{ viewer: WalkViewer; pools: WalkPools; timing: WalkLoadTiming; lane: WalkLane }> {
   try {
@@ -148,6 +152,7 @@ async function load(
     locale: Locale;
     cursor?: WalkCursor | null;
     lane?: WalkLane;
+    desktop?: boolean;
   }
 ): Promise<{ viewer: WalkViewer; pools: WalkPools; timing: WalkLoadTiming; lane: WalkLane }> {
   const t0 = Date.now();
@@ -158,9 +163,12 @@ async function load(
   const usedWorks = idsWithPrefix(opts.cursor?.used, "w");
   const usedEx = tailUsed(opts.cursor?.used, "e");
   const usedWorkSet = new Set(usedWorks);
-  const catalogBatch = opts.cursor ? CATALOG_BATCH : SCREEN_CATALOG_BATCH;
+  const desktop = opts.desktop === true;
+  const catalogBatch = desktop || opts.cursor ? CATALOG_BATCH : SCREEN_CATALOG_BATCH;
+  const catalogWant = desktop ? DESKTOP_CATALOG_WANT : CATALOG_WANT;
+  const exhibitionLimit = desktop ? EXH_CAP + 4 : EXH_CAP;
   // The public shelf does not need the viewer. Start it before auth resolves.
-  const shelfTask = buildShelf(supabase, sort, usedEx, usedWorkSet, catalogBatch);
+  const shelfTask = buildShelf(supabase, sort, usedEx, usedWorkSet, catalogBatch, exhibitionLimit, catalogWant);
 
   const userId = opts.userId ?? (opts.userIdPromise ? await opts.userIdPromise : null);
   const lane: WalkLane =
@@ -894,10 +902,12 @@ async function buildShelf(
   sort: "latest" | "popular",
   excludeExhibitions: string[],
   excludeWorks: ReadonlySet<string>,
-  batchSize: number
+  batchSize: number,
+  exhibitionLimit = EXH_CAP,
+  catalogWant = CATALOG_WANT
 ): Promise<Shelf> {
-  const latestP = latestExhibitions(supabase, excludeExhibitions);
-  const recentP = recentWorks(supabase, sort, excludeWorks, batchSize);
+  const latestP = latestExhibitions(supabase, excludeExhibitions, exhibitionLimit);
+  const recentP = recentWorks(supabase, sort, excludeWorks, batchSize, catalogWant);
   const latest = await latestP;
   const ids = latest.map((row) => row.id);
   const [links, thumbs, claims, recent] = await Promise.all([
@@ -909,7 +919,11 @@ async function buildShelf(
   return { latest, recent: recent.rows, open: recent.open, links, thumbs, claims };
 }
 
-async function latestExhibitions(supabase: SupabaseClient, exclude: string[]): Promise<ExhRow[]> {
+async function latestExhibitions(
+  supabase: SupabaseClient,
+  exclude: string[],
+  limit = EXH_CAP
+): Promise<ExhRow[]> {
   const run = (skip: boolean) => {
     let query = supabase
       .from("projects")
@@ -917,7 +931,7 @@ async function latestExhibitions(supabase: SupabaseClient, exclude: string[]): P
       .eq("project_type", "exhibition")
       .in("status", ["live", "ended"])
       .order("created_at", { ascending: false })
-      .limit(EXH_CAP);
+      .limit(limit);
     if (skip && exclude.length) query = query.not("id", "in", `(${exclude.join(",")})`);
     return query;
   };
@@ -1186,7 +1200,8 @@ async function recentWorks(
   supabase: SupabaseClient,
   sort: "latest" | "popular",
   exclude: ReadonlySet<string>,
-  batchSize: number
+  batchSize: number,
+  want = CATALOG_WANT
 ): Promise<{ rows: WorkRow[]; open: boolean }> {
   const batches: WorkRow[][] = [];
   let after: { created_at: string; id: string; likes: number } | null = null;
@@ -1195,12 +1210,12 @@ async function recentWorks(
     try {
       batch = await catalogBatch(supabase, sort, after, batchSize);
     } catch {
-      const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, batchSize);
+      const page = catalogPageFromBatches(batches, exclude, want, batchSize);
       return { rows: page.rows, open: page.rows.length > 0 };
     }
     batches.push(batch);
-    const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, batchSize);
-    if (page.rows.length >= CATALOG_WANT || !page.open) return page;
+    const page = catalogPageFromBatches(batches, exclude, want, batchSize);
+    if (page.rows.length >= want || !page.open) return page;
     const last = batch[batch.length - 1];
     if (!last?.created_at || !last.id) return { rows: page.rows, open: false };
     const nextAfter = { created_at: last.created_at, id: last.id, likes: last.likes_count ?? 0 };
@@ -1209,7 +1224,7 @@ async function recentWorks(
     }
     after = nextAfter;
   }
-  const page = catalogPageFromBatches(batches, exclude, CATALOG_WANT, batchSize);
+  const page = catalogPageFromBatches(batches, exclude, want, batchSize);
   return { rows: page.rows, open: page.rows.length > 0 };
 }
 

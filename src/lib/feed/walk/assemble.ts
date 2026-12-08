@@ -1,5 +1,5 @@
 import { keepVisibleModules } from "./content";
-import { encodeCursor, retainUsed } from "./cursor";
+import { decodeCursor, encodeCursor, retainUsed } from "./cursor";
 import { pickExhibitionThumbs } from "./exhibitionThumbs";
 import { isFilledSlot } from "./fill";
 import type {
@@ -43,8 +43,16 @@ const TRIO = 3;
  */
 const PAIR_GRID = 4;
 const NETWORK_MAX = 4;
-/** A scenario page stays a short chapter, not a second full feed. */
+/** A phone scenario page stays a short chapter, not a second full feed. */
 const PAGE_MAX = 6;
+/**
+ * Desktop does not paginate by that chapter. The first response is about
+ * twenty modules. Each response after it is at least twelve. A chapter stays
+ * whole, so the count can land a few past the target.
+ */
+export const DESKTOP_WALK_FIRST_MODULES = 20;
+export const DESKTOP_WALK_NEXT_MODULES = 12;
+const DESKTOP_WALK_CHAPTERS = 24;
 /** After scenarios cannot fill, keep showing unseen public works. */
 const CONTINUATION_MAX = 24;
 /** Exhibitions and people from the previous page stay blocked on a new pass. */
@@ -56,6 +64,16 @@ export type AssembleInput = {
   viewer: WalkViewer;
   pools: WalkPools;
   cursor: WalkCursor | null;
+  /**
+   * Width 1024 or wider, a desktop user-agent, or an explicit desktop query.
+   * The phone walk leaves this unset and still returns one chapter.
+   */
+  desktop?: boolean;
+  /**
+   * Desktop only. When no exhibition chapter is left, split the public
+   * works into rows instead of one gallery per response.
+   */
+  packWorks?: boolean;
 };
 
 type Indexes = {
@@ -82,6 +100,72 @@ function blankPage(): WalkPage {
 }
 
 export function assembleWalk(input: AssembleInput): WalkPage {
+  if (input.desktop !== true) return assembleChapter(input);
+  const target = input.cursor ? DESKTOP_WALK_NEXT_MODULES : DESKTOP_WALK_FIRST_MODULES;
+  return assembleDesktopPage(input, target);
+}
+
+/**
+ * Keep walking chapters until the desktop page is full.
+ * One gallery–exhibition–network chapter is not a desktop response while
+ * another chapter still fits in this pool.
+ */
+function assembleDesktopPage(input: AssembleInput, target: number): WalkPage {
+  const modules: FeedModule[] = [];
+  const seen = new Set<string>();
+  let cursor = input.cursor;
+  let scenario: WalkPage["scenario"] = null;
+  let nextCursor: string | null = null;
+  let previous = cursorToken(cursor);
+
+  for (let step = 0; step < DESKTOP_WALK_CHAPTERS && modules.length < target; step += 1) {
+    const page = assembleChapter({
+      lane: input.lane,
+      viewer: input.viewer,
+      pools: input.pools,
+      cursor,
+      packWorks: true,
+    });
+    if (page.modules.length === 0) break;
+    let added = 0;
+    for (const mod of page.modules) {
+      if (seen.has(mod.key)) continue;
+      seen.add(mod.key);
+      modules.push(mod);
+      added += 1;
+    }
+    if (scenario == null) scenario = page.scenario;
+    if (added === 0) {
+      if (!page.nextCursor) break;
+      const decoded = decodeCursor(page.nextCursor);
+      const token = cursorToken(decoded);
+      if (!decoded || token === previous) break;
+      previous = token;
+      cursor = decoded;
+      nextCursor = page.nextCursor;
+      continue;
+    }
+    nextCursor = page.nextCursor;
+    if (!nextCursor) break;
+    const decoded = decodeCursor(nextCursor);
+    const token = cursorToken(decoded);
+    if (!decoded || token === previous) {
+      nextCursor = null;
+      break;
+    }
+    previous = token;
+    cursor = decoded;
+  }
+
+  return { scenario, modules, nextCursor };
+}
+
+function cursorToken(cursor: WalkCursor | null): string {
+  if (!cursor) return "";
+  return `${cursor.si}:${cursor.off}:${cursor.used.join("\n")}`;
+}
+
+function assembleChapter(input: AssembleInput): WalkPage {
   const rotation = rotationFor(input.lane, input.viewer);
   if (rotation.length === 0) return blankPage();
   const start = input.cursor;
@@ -118,7 +202,7 @@ export function assembleWalk(input: AssembleInput): WalkPage {
     if (againLoose && hasNonArtwork(againLoose.modules)) return againLoose;
   }
 
-  const worksOnly = publicWorksOnly(ctx, catalogWorks(ctx));
+  const worksOnly = publicWorksOnly(ctx, catalogWorks(ctx), input.packWorks === true);
   if (!worksOnly) return blankPage();
   const modules = keepVisibleModules(worksOnly.modules).slice(0, PAGE_MAX);
   if (modules.length === 0) return blankPage();
@@ -1709,26 +1793,40 @@ function buildPublic(ctx: Ctx): Built | null {
 }
 
 /** Unseen public works still render when no scenario can fill a chapter. */
-function publicWorksOnly(ctx: Ctx, loose: WalkWork[]): Built | null {
+function publicWorksOnly(ctx: Ctx, loose: WalkWork[], pack: boolean): Built | null {
   const gate = openGate(ctx);
-  const gallery = gate.takeSome(loose, 1, CONTINUATION_MAX);
+  const gallery = gate.takeSome(loose, 1, pack ? PAGE_MAX * TRIO : CONTINUATION_MAX);
   if (!gallery) return null;
-  return {
-    touch: gate.touch,
-    modules: [
+  const views = gallery.map((work) => toWork(work, ctx.idx));
+  if (!pack) {
+    return {
+      touch: gate.touch,
+      modules: [
+        mod(
+          "artwork_gallery",
+          "public",
+          "works",
+          copy("feed.walk.public.works.title"),
+          copy("feed.walk.public.works.reason"),
+          { showAll: true, works: views }
+        ),
+      ],
+    };
+  }
+  const modules: FeedModule[] = [];
+  for (let i = 0; i < views.length; i += TRIO) {
+    modules.push(
       mod(
         "artwork_gallery",
         "public",
-        "works",
+        `works-${i}`,
         copy("feed.walk.public.works.title"),
         copy("feed.walk.public.works.reason"),
-        {
-          showAll: true,
-          works: gallery.map((work) => toWork(work, ctx.idx)),
-        }
-      ),
-    ],
-  };
+        { showAll: true, works: views.slice(i, i + TRIO) }
+      )
+    );
+  }
+  return { touch: gate.touch, modules };
 }
 
 function storyPublic(

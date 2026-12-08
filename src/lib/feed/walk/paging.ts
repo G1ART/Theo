@@ -3,8 +3,8 @@ import type { FeedModule } from "./types";
 
 /**
  * Mobile keeps two server pages ahead. The cursor chain still answers one
- * at a time. Desktop does not stop on a page count: a later page is often
- * three module cards, and three pages is the batch the reader was hitting.
+ * at a time. Desktop asks again while fewer than twelve module cards are
+ * below the viewport, and mounts the response it receives whole.
  */
 export const WALK_PREFETCH_PAGES = 2;
 export const WALK_DESKTOP_PREFETCH_PAGES = 3;
@@ -50,6 +50,33 @@ export const WALK_AHEAD_MODULE_COUNT = 6;
 
 export function walkIsDesktop(width: number): boolean {
   return Number.isFinite(width) && width >= WALK_DESKTOP_MIN_PX;
+}
+
+const WALK_PHONE_UA = /Mobile|Android|iPhone|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i;
+const WALK_DESKTOP_UA = /Windows|Macintosh|Mac OS X|Linux|CrOS|X11/i;
+
+/** A desktop browser. Phones and tablets that advertise Mobile stay on the short walk. */
+export function walkDesktopUserAgent(userAgent: string | null | undefined): boolean {
+  if (!userAgent) return false;
+  if (WALK_PHONE_UA.test(userAgent)) return false;
+  return WALK_DESKTOP_UA.test(userAgent);
+}
+
+/**
+ * Desktop walk: viewport at least 1024, or a desktop user-agent, or `desktop=1`.
+ * Any one of those is enough. The phone path is the one that misses all three.
+ */
+export function walkDesktopSurface(input: {
+  width?: number | null;
+  userAgent?: string | null;
+  desktop?: boolean | null;
+  query?: string | null;
+}): boolean {
+  if (input.desktop === true) return true;
+  if (typeof input.width === "number" && walkIsDesktop(input.width)) return true;
+  const query = (input.query ?? "").trim().toLowerCase();
+  if (query === "1" || query === "desktop" || query === "true") return true;
+  return walkDesktopUserAgent(input.userAgent);
 }
 
 function viewportPx(viewportHeight: number | undefined): number {
@@ -171,12 +198,9 @@ function nextPhoneWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
 /**
  * Desktop path.
  *
- * A later server page is often three module cards. Appending one of those
- * used to refill a three-screen pixel gap, so the next request waited and
- * the reader met the feed three cards at a time. Pages already in hand are
- * still mounted whole. Another page is opened while fewer than
- * `WALK_DESKTOP_BELOW_MODULES` cards sit below the viewport. A full pixel
- * gap or three pages already counted do not close that request.
+ * Pages already in hand are mounted whole. Another page is opened while
+ * fewer than `WALK_DESKTOP_BELOW_MODULES` cards sit below the viewport.
+ * A full pixel gap or three pages already counted do not close that request.
  */
 function nextDesktopWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
   if (input.holdingForPaint || input.busy) return { type: "wait" };

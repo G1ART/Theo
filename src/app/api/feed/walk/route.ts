@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { assembleWalk } from "@/lib/feed/walk/assemble";
 import { decodeCursor } from "@/lib/feed/walk/cursor";
 import { loadWalkPools } from "@/lib/feed/walk/loadPools";
+import { walkDesktopSurface } from "@/lib/feed/walk/paging";
 import type { Locale } from "@/lib/i18n/locale";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ scenario: null, modules: [], nextCursor: null }, { status: 503 });
   }
 
-  let body: { cursor?: unknown; lane?: unknown; sort?: unknown; locale?: unknown } = {};
+  let body: {
+    cursor?: unknown;
+    lane?: unknown;
+    sort?: unknown;
+    locale?: unknown;
+    desktop?: unknown;
+    width?: unknown;
+  } = {};
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -35,6 +43,13 @@ export async function POST(request: Request) {
   const sort = body.sort === "popular" ? "popular" : "latest";
   const locale: Locale = body.locale === "ko" ? "ko" : "en";
   const cursor = typeof body.cursor === "string" ? decodeCursor(body.cursor) : null;
+  const query = new URL(request.url);
+  const desktop = walkDesktopSurface({
+    desktop: body.desktop === true,
+    width: typeof body.width === "number" ? body.width : null,
+    userAgent: request.headers.get("user-agent"),
+    query: query.searchParams.get("desktop") ?? query.searchParams.get("surface"),
+  });
 
   const started = Date.now();
   const userIdPromise = token
@@ -46,14 +61,15 @@ export async function POST(request: Request) {
     sort,
     locale,
     cursor,
+    desktop,
   });
   const loadedAt = Date.now();
-  const page = assembleWalk({ lane, viewer, pools, cursor });
+  const page = assembleWalk({ lane, viewer, pools, cursor, desktop });
   const assembleMs = Date.now() - loadedAt;
   const loadMs = loadedAt - started;
   const totalMs = loadMs + assembleMs;
   console.info(
-    `[feed.walk] lane=${lane} off=${cursor?.off ?? 0} loadMs=${loadMs} assembleMs=${assembleMs} totalMs=${totalMs} scenario=${page.scenario ?? "none"} modules=${page.modules.length} waves=${timing.waves.join("+") || "-"} skipped=${timing.skipped.join(",") || "-"}`
+    `[feed.walk] lane=${lane} desktop=${desktop ? 1 : 0} off=${cursor?.off ?? 0} loadMs=${loadMs} assembleMs=${assembleMs} totalMs=${totalMs} scenario=${page.scenario ?? "none"} modules=${page.modules.length} waves=${timing.waves.join("+") || "-"} skipped=${timing.skipped.join(",") || "-"}`
   );
   return NextResponse.json({ ...page, lane }, {
     headers: {

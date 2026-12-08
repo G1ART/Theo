@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { assembleWalk, PERSONALIZED_SCENARIOS } from "../src/lib/feed/walk/assemble";
+import {
+  assembleWalk,
+  DESKTOP_WALK_FIRST_MODULES,
+  DESKTOP_WALK_NEXT_MODULES,
+  PERSONALIZED_SCENARIOS,
+} from "../src/lib/feed/walk/assemble";
 import { visibleModule } from "../src/lib/feed/walk/content";
 import { decodeCursor, encodeCursor } from "../src/lib/feed/walk/cursor";
 import { fillTemplate } from "../src/lib/feed/walk/fill";
@@ -1378,6 +1383,111 @@ function testPairGridTakesFourWithoutPaddingOrChangingTheDesktopCap() {
   }
 }
 
+function testDesktopWalkIsNotAThreeModuleChapter() {
+  const showCount = 16;
+  const people = [person({ id: "Maker", name: "Maker" })];
+  const works = Array.from({ length: 60 }, (_, n) =>
+    work({ id: `W${n}`, artistId: "Maker", title: `Work ${n}` })
+  );
+  const exhibitions = Array.from({ length: showCount }, (_, n) => {
+    people.push(person({ id: `P${n}`, name: `Person ${n}` }));
+    return exhibition({
+      id: `Show${n}`,
+      title: `Hall ${n}`,
+      status: "live",
+      participantIds: [`P${n}`],
+      workIds: [],
+    });
+  });
+  const pools: WalkPools = { people, works, exhibitions, engagements: [], follows: [] };
+  const phone = assembleWalk({ lane: "public", viewer: anonViewer(), pools, cursor: null });
+  assert.deepEqual(
+    phone.modules.map((mod) => mod.type),
+    ["artwork_gallery", "exhibition_card", "related_network"]
+  );
+  const phoneNext = assembleWalk({
+    lane: "public",
+    viewer: anonViewer(),
+    pools,
+    cursor: decodeCursor(phone.nextCursor),
+  });
+  assert.equal(phoneNext.modules.length, 3);
+
+  const first = assembleWalk({
+    lane: "public",
+    viewer: anonViewer(),
+    pools,
+    cursor: null,
+    desktop: true,
+  });
+  assert.ok(first.modules.length >= DESKTOP_WALK_FIRST_MODULES);
+  assert.ok(first.modules.length <= DESKTOP_WALK_FIRST_MODULES + 5);
+  assert.notEqual(first.modules.length, 3);
+  assert.ok(first.nextCursor);
+  const seen = new Set(first.modules.map((mod) => mod.key));
+  assert.equal(seen.size, first.modules.length);
+  const second = assembleWalk({
+    lane: "public",
+    viewer: anonViewer(),
+    pools,
+    cursor: decodeCursor(first.nextCursor),
+    desktop: true,
+  });
+  assert.ok(second.modules.length >= DESKTOP_WALK_NEXT_MODULES);
+  assert.notEqual(second.modules.length, 3);
+  for (const mod of second.modules) assert.equal(seen.has(mod.key), false);
+
+  const only = assembleWalk({
+    lane: "public",
+    viewer: anonViewer(),
+    pools: {
+      people: [person({ id: "Maker", name: "Maker" }), person({ id: "P0", name: "Person 0" })],
+      works: works.slice(0, 3),
+      exhibitions: exhibitions.slice(0, 1),
+      engagements: [],
+      follows: [],
+    },
+    cursor: null,
+    desktop: true,
+  });
+  assert.equal(only.modules.length, 3);
+}
+
+function testDesktopWorkTailIsNotOneGallery() {
+  const people = [person({ id: "Maker", name: "Maker" })];
+  const works = Array.from({ length: 120 }, (_, n) =>
+    work({ id: `C${n}`, artistId: "Maker", title: `Cont ${n}` })
+  );
+  const pools: WalkPools = { people, works, exhibitions: [], engagements: [], follows: [] };
+  const phone = assembleWalk({ lane: "public", viewer: anonViewer(), pools, cursor: null });
+  assert.equal(phone.modules.length, 1);
+  if (phone.modules[0]?.type === "artwork_gallery") {
+    assert.equal(phone.modules[0].works.length, 24);
+  }
+  const first = assembleWalk({
+    lane: "public",
+    viewer: anonViewer(),
+    pools,
+    cursor: null,
+    desktop: true,
+  });
+  assert.ok(first.modules.length >= DESKTOP_WALK_FIRST_MODULES);
+  assert.ok(first.modules.every((mod) => mod.type === "artwork_gallery"));
+  assert.notEqual(first.modules.length, 1);
+  const second = assembleWalk({
+    lane: "public",
+    viewer: anonViewer(),
+    pools,
+    cursor: decodeCursor(first.nextCursor),
+    desktop: true,
+  });
+  assert.ok(second.modules.length >= DESKTOP_WALK_NEXT_MODULES);
+  const seen = new Set(first.modules.map((mod) => mod.key));
+  for (const mod of second.modules) assert.equal(seen.has(mod.key), false);
+}
+
+testDesktopWalkIsNotAThreeModuleChapter();
+testDesktopWorkTailIsNotOneGallery();
 testPairGridTakesFourWithoutPaddingOrChangingTheDesktopCap();
 testCuratedGalleryIsNotAnArtistYouMightKnow();
 testExhibitionCardThumbs();

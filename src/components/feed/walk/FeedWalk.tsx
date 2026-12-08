@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { EmptyState, FeedGridSkeleton } from "@/components/ds";
-import { readPersistedAuth } from "@/lib/feed/walk/boot";
+import { feedWalkBootKey, feedWalkClientDesktop, readPersistedAuth } from "@/lib/feed/walk/boot";
 import { keepVisibleModules } from "@/lib/feed/walk/content";
 import {
   appendWalkModules,
@@ -20,7 +20,7 @@ import {
   WALK_DESKTOP_INITIAL_MODULES,
   WALK_PAGE_RETRY_MS,
 } from "@/lib/feed/walk/paging";
-import { openingContinuation, splitFirstScreen } from "@/lib/feed/walk/screen";
+import { modulesForFirstPaint, openingContinuation } from "@/lib/feed/walk/screen";
 import type { FeedModule, WalkLane, WalkPage } from "@/lib/feed/walk/types";
 import { readFeedSnapshot, saveFeedSnapshot } from "@/lib/feed/scrollSnapshot";
 import {
@@ -50,8 +50,8 @@ type WalkSnap = {
 
 function snapshotKeyFor(pathname: string, search: string, lane: WalkLane, sort: string): string {
   const query = search.startsWith("?") ? search.slice(1) : search;
-  // walk2: a saved walk1 snapshot could already have hasMore false.
-  return `walk2:${pathname || "/feed"}${query ? `?${query}` : ""}:${lane}:${sort}`;
+  // walk3: a walk2 snapshot still ended on a 3-module chapter.
+  return `walk3:${pathname || "/feed"}${query ? `?${query}` : ""}:${lane}:${sort}`;
 }
 
 function readWalkSnap(key: string, userId: string | null): { modules: FeedModule[]; cursor: string | null; hasMore: boolean; scrollY: number } | null {
@@ -127,13 +127,21 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         } = await supabase.auth.getSession();
         token = session?.access_token;
       }
-      const response = await fetch("/api/feed/walk", {
+      const desktop = feedWalkClientDesktop();
+      const response = await fetch(desktop ? "/api/feed/walk?desktop=1" : "/api/feed/walk", {
         method: "POST",
         headers: {
           "content-type": "application/json",
           ...(token ? { authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ cursor, lane, sort, locale }),
+        body: JSON.stringify({
+          cursor,
+          lane,
+          sort,
+          locale,
+          desktop,
+          width: typeof window !== "undefined" ? window.innerWidth : 0,
+        }),
       });
       if (!response.ok) throw new Error("walk");
       const json = (await response.json()) as Partial<WalkPage> & { lane?: unknown };
@@ -144,7 +152,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
   );
 
   const showFirst = useCallback((page: WalkPage): FeedModule[] => {
-    const split = splitFirstScreen(page.modules);
+    const split = modulesForFirstPaint(page.modules, feedWalkClientDesktop());
     laterRef.current = split.later;
     return split.visible;
   }, []);
@@ -745,7 +753,7 @@ function takeFeedWalkBoot(lane: WalkLane, sort: string, locale: string): Promise
   if (typeof window === "undefined") return null;
   const host = window as Window & { __theoFeedWalk?: { key: string; promise: Promise<Response> } };
   const slot = host.__theoFeedWalk;
-  if (!slot || slot.key !== `${lane}:${sort}:${locale}`) return null;
+  if (!slot || slot.key !== feedWalkBootKey(lane, sort, locale, feedWalkClientDesktop())) return null;
   delete host.__theoFeedWalk;
   return slot.promise.then(async (response) => {
     if (!response.ok) throw new Error("walk");

@@ -14,6 +14,8 @@ import {
   walkCursorAfterAttach,
   walkCursorToRequest,
   walkFollowupCursor,
+  walkDesktopSurface,
+  walkDesktopUserAgent,
   walkIsDesktop,
   walkLoadingCopyVisible,
   walkModuleImageWarm,
@@ -28,7 +30,7 @@ import {
   WALK_PAGE_RETRY_MS,
   WALK_PREFETCH_PAGES,
 } from "../src/lib/feed/walk/paging";
-import { openingContinuation, splitFirstScreen } from "../src/lib/feed/walk/screen";
+import { modulesForFirstPaint, openingContinuation, splitFirstScreen } from "../src/lib/feed/walk/screen";
 import type { FeedModule } from "../src/lib/feed/walk/types";
 
 function work(id: string) {
@@ -154,10 +156,26 @@ for (const row of cases) {
 
 const script = feedWalkBootScript("ko");
 assert.match(script, /theoFeedBootPlan/);
+assert.match(script, /theoWalkDesktop/);
+assert.match(script, /min-width: 1024px/);
+assert.match(script, /desktop:desktop/);
 assert.match(script, /sb-/);
 assert.match(script, /-auth-token/);
 assert.match(script, /\/api\/feed\/walk/);
 assert.match(script, /"ko"/);
+assert.equal(walkDesktopSurface({ width: 1440, userAgent: "Mobile" }), true);
+assert.equal(walkDesktopSurface({ width: 390, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile" }), false);
+assert.equal(
+  walkDesktopSurface({
+    width: 390,
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+  }),
+  true
+);
+assert.equal(walkDesktopSurface({ width: 390, userAgent: "Mobile", query: "1" }), true);
+assert.equal(walkDesktopSurface({ desktop: true, width: 390, userAgent: "" }), true);
+assert.equal(walkDesktopUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel) Mobile"), false);
+assert.equal(walkDesktopUserAgent(null), false);
 
 const viewport = 800;
 const lead = walkNextBatchLeadPx(viewport);
@@ -465,9 +483,9 @@ assert.equal(walkModuleImageWarm(0, 8), false);
 assert.equal(walkModuleImageWarm(2, 8), true);
 assert.equal(walkModuleImageWarm(7, 8), true);
 
-// Desktop keeps twelve module cards below the viewport. A full pixel gap
-// or three pages already counted does not stop the next page. A phone
-// still stops at two. The received page is mounted whole.
+// Desktop still asks while fewer than twelve module cards are below the
+// viewport. The page that arrives is mounted whole. A phone still stops
+// at two. Desktop does not reveal that page three modules at a time.
 assert.equal(walkIsDesktop(WALK_DESKTOP_MIN_PX), true);
 assert.equal(walkIsDesktop(WALK_DESKTOP_MIN_PX - 1), false);
 assert.equal(WALK_DESKTOP_BELOW_MODULES, 12);
@@ -562,25 +580,34 @@ assert.equal(
 // The phone cap is unchanged at the width just under the desktop breakpoint.
 assert.equal(nextWalkBatchAction({ ...ready, width: WALK_DESKTOP_MIN_PX - 1, pagesAhead: 2, modulesBelow: 0 }).type, "wait");
 
-// Three-module pages keep being requested until twelve cards sit below the fold.
+const desktopOpen = modulesForFirstPaint(
+  Array.from({ length: 21 }, (_, index) => gallery(`open-${index}`, 3)),
+  true
+);
+assert.equal(desktopOpen.visible.length, 21);
+assert.deepEqual(desktopOpen.later, []);
+const phoneOpen = modulesForFirstPaint([gallery("works", 4), exhibition("show"), gallery("more", 3)], false);
+assert.deepEqual(
+  phoneOpen.visible.map((module) => module.key),
+  ["works", "show"]
+);
+assert.equal(phoneOpen.later.length, 1);
+
+// A desktop continuation is one page of at least twelve modules, mounted whole.
+// It is not three separate joins of a 3-module chapter.
 {
-  const pageSize = 3;
-  let mounted = 2;
-  let later = 4;
+  const page = Array.from({ length: 12 }, (_, index) => gallery(`cont-${index}`, 3));
+  let mounted = 20;
   let cursor: string | null = "p1";
   const buffered = new Set<string>();
   let inflight: string | null = null;
   const fetched: string[] = [];
-  const nextOf = (value: string | null) => {
-    const index = Number(value?.slice(1) ?? "0");
-    return index > 0 && index < 8 ? `p${index + 1}` : null;
-  };
   const drain = () => {
     let appendedNow = 0;
     const measured = Math.max(0, mounted - 2);
     for (let step = 0; step < 8; step += 1) {
       const action = nextWalkBatchAction({
-        hasDeferred: later > 0,
+        hasDeferred: false,
         cursor,
         inflightCursor: inflight,
         readyCursor: cursor && buffered.has(cursor) ? cursor : null,
@@ -603,40 +630,29 @@ assert.equal(nextWalkBatchAction({ ...ready, width: WALK_DESKTOP_MIN_PX - 1, pag
         }
         break;
       }
-      if (action.type === "append-deferred") {
-        mounted += later;
-        appendedNow += later;
-        later = 0;
-        continue;
-      }
       if (!cursor || !buffered.has(cursor)) break;
-      mounted += pageSize;
-      appendedNow += pageSize;
+      const joined = modulesMountedFromPage(page);
+      assert.equal(joined.length, 12);
+      mounted += joined.length;
+      appendedNow += joined.length;
       buffered.delete(cursor);
-      cursor = nextOf(cursor);
+      cursor = null;
     }
   };
   drain();
-  assert.equal(mounted, 6);
+  assert.equal(mounted, 20);
+  assert.deepEqual(fetched, []);
+  mounted = 13;
+  cursor = "p1";
+  drain();
   assert.deepEqual(fetched, ["p1"]);
   buffered.add("p1");
   inflight = null;
   drain();
-  buffered.add("p2");
-  inflight = null;
-  drain();
-  buffered.add("p3");
-  inflight = null;
-  drain();
-  assert.ok(mounted - 2 >= WALK_DESKTOP_BELOW_MODULES);
-  assert.deepEqual(fetched, ["p1", "p2", "p3"]);
-  const stayed = mounted;
-  drain();
-  assert.equal(mounted, stayed);
-  assert.equal(fetched.includes("p4"), false);
+  assert.equal(mounted, 25);
 }
 
-for (const count of [2, 3, 6]) {
+for (const count of [2, 3, 6, 12]) {
   const page = Array.from({ length: count }, (_, index) => gallery(`desk-${count}-${index}`, 3));
   const mounted = modulesMountedFromPage(page);
   assert.equal(mounted.length, count);

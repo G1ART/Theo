@@ -34,3 +34,15 @@ export function splitFirstScreen(modules: readonly FeedModule[]): { visible: Fee
 export function openingContinuation(later: readonly FeedModule[]): FeedModule[] {
   return later.slice();
 }
+
+/**
+ * Desktop paints the whole response. The phone still opens on the gallery
+ * and the exhibition, and joins the rest of that same response next.
+ */
+export function modulesForFirstPaint(
+  modules: readonly FeedModule[],
+  desktop: boolean
+): { visible: FeedModule[]; later: FeedModule[] } {
+  if (desktop) return { visible: modules.slice(), later: [] };
+  return splitFirstScreen(modules);
+}

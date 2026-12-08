@@ -425,7 +425,7 @@ function ExhibitionWorkThumbs({ works, warm = false }: { works: ExhibitionThumb[
               onClick={() => setArtworkBack()}
               className="block focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300"
             >
-              <div className="relative aspect-square overflow-hidden bg-zinc-100">
+              <div className="relative aspect-square overflow-hidden bg-zinc-100" style={{ aspectRatio: "1 / 1" }}>
                 <Image
                   src={getArtworkImageUrl(work.imagePath, "thumb")}
                   alt=""
@@ -558,7 +558,7 @@ function SquareImage({
 }) {
   const eager = usePinnedEager(warm);
   return (
-    <div className="relative aspect-square overflow-hidden bg-zinc-100">
+    <div className="relative aspect-square overflow-hidden bg-zinc-100" style={{ aspectRatio: "1 / 1" }}>
       {src ? (
         <Image
           src={src}
