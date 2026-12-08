@@ -2,11 +2,25 @@ import { keepVisibleModules } from "./content";
 import type { FeedModule } from "./types";
 
 /**
- * Mobile keeps two server pages ahead. Desktop may hold three.
- * A fourth page is not opened. The cursor chain still answers one at a time.
+ * Mobile keeps two server pages ahead. The cursor chain still answers one
+ * at a time. Desktop does not stop on a page count: a later page is often
+ * three module cards, and three pages is the batch the reader was hitting.
  */
 export const WALK_PREFETCH_PAGES = 2;
 export const WALK_DESKTOP_PREFETCH_PAGES = 3;
+
+/**
+ * Desktop keeps this many feed-module cards below the viewport.
+ * The next page is requested while that many are still below, and each
+ * response is appended whole. Three cards is not a place to stop.
+ */
+export const WALK_DESKTOP_BELOW_MODULES = 12;
+
+/**
+ * Modules to have received before the first desktop layout settles.
+ * A couple can sit on the opening screen. The rest are the cards below it.
+ */
+export const WALK_DESKTOP_INITIAL_MODULES = WALK_DESKTOP_BELOW_MODULES + 2;
 
 /** Requests open at once. The walk cursor is a chain, so this is a ceiling. */
 export const WALK_MAX_INFLIGHT = 3;
@@ -22,8 +36,9 @@ export const WALK_DESKTOP_MIN_PX = 1024;
 export const WALK_NEXT_BATCH_SCREENS = 2;
 
 /**
- * Desktop renders this many viewports of feed below the viewport.
- * The next server page is fetched before the tail shrinks under it.
+ * Desktop sentinel wake-up, in viewports. It only asks the scroller to
+ * look again. How many module cards stay mounted is
+ * `WALK_DESKTOP_BELOW_MODULES`.
  */
 export const WALK_DESKTOP_BELOW_SCREENS = 3;
 
@@ -45,7 +60,7 @@ export function walkNextBatchLeadPx(viewportHeight: number): number {
   return Math.round(viewportPx(viewportHeight) * WALK_NEXT_BATCH_SCREENS);
 }
 
-/** How much feed must already sit below the viewport. Desktop is three screens; a phone stays at two. */
+/** Sentinel lead. Desktop wakes three screens down; a phone stays at two. The module-card buffer is separate. */
 export function walkBelowTargetPx(viewportHeight: number, width: number): number {
   const screens = walkIsDesktop(width) ? WALK_DESKTOP_BELOW_SCREENS : WALK_NEXT_BATCH_SCREENS;
   return Math.round(viewportPx(viewportHeight) * screens);
@@ -96,6 +111,11 @@ export function walkPrefetchLimit(width: number): number {
   return walkIsDesktop(width) ? WALK_DESKTOP_PREFETCH_PAGES : WALK_PREFETCH_PAGES;
 }
 
+/** True when the desktop tail has fewer module cards than the buffer. Unknown still needs a page. */
+export function desktopModuleBufferShort(modulesBelow: number | null | undefined): boolean {
+  return modulesBelow == null || !Number.isFinite(modulesBelow) || modulesBelow < WALK_DESKTOP_BELOW_MODULES;
+}
+
 export function shouldPrefetchWalkPage(pagesAhead: number, width = 0): boolean {
   return pagesAhead < walkPrefetchLimit(width);
 }
@@ -124,6 +144,11 @@ export type WalkBatchInput = {
   inflightCount?: number;
   /** Next cursor that is not already received. Null means there is nothing to ask for. */
   fetchCursor?: string | null;
+  /**
+   * Module cards whose top is still below the viewport, plus cards appended
+   * in this same turn that are not in the layout yet. Desktop only.
+   */
+  modulesBelow?: number | null;
 };
 
 /**
@@ -146,11 +171,12 @@ function nextPhoneWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
 /**
  * Desktop path.
  *
- * A later server page is often three modules, and each module is one
- * bordered card row. Those rows are mounted whole, at the end of the list.
- * Fetch the next page while the tail is under three viewports, and while
- * fewer than three pages already sit past the two-screen lead. Do not open
- * a fourth, and do not ask again for a page already in hand.
+ * A later server page is often three module cards. Appending one of those
+ * used to refill a three-screen pixel gap, so the next request waited and
+ * the reader met the feed three cards at a time. Pages already in hand are
+ * still mounted whole. Another page is opened while fewer than
+ * `WALK_DESKTOP_BELOW_MODULES` cards sit below the viewport. A full pixel
+ * gap or three pages already counted do not close that request.
  */
 function nextDesktopWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
   if (input.holdingForPaint || input.busy) return { type: "wait" };
@@ -158,11 +184,8 @@ function nextDesktopWalkBatchAction(input: WalkBatchInput): WalkBatchAction {
   if (input.cursor && input.readyCursor === input.cursor) return { type: "append-ready" };
   if (input.now < input.retryAfter) return { type: "wait" };
 
-  const width = input.width ?? WALK_DESKTOP_MIN_PX;
-  const gap = input.remainingBelowPx;
-  const needFill = gap == null || gap < walkBelowTargetPx(input.viewportHeight ?? 800, width);
+  if (!desktopModuleBufferShort(input.modulesBelow)) return { type: "wait" };
   const inflightCount = input.inflightCount ?? (input.inflightCursor ? 1 : 0);
-  if (!needFill && input.pagesAhead >= WALK_DESKTOP_PREFETCH_PAGES) return { type: "wait" };
   if (inflightCount >= WALK_MAX_INFLIGHT) return { type: "wait" };
   if (input.inflightCursor) return { type: "wait" };
 

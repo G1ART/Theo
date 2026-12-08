@@ -61,6 +61,7 @@ export function WalkModuleView({ module, userId, lane, eager = false, warm = fal
   const artworkModule = isWalkArtworkModule(shown.type);
   return (
     <section
+      data-feed-module=""
       className={
         artworkModule
           ? WALK_ARTWORK_SECTION_CLASS

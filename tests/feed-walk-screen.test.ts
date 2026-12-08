@@ -5,6 +5,7 @@ import {
   appendWalkModules,
   modulesMountedFromPage,
   nextWalkBatchAction,
+  desktopModuleBufferShort,
   pageAttachOffscreen,
   pagesStillBelowFold,
   shouldPrefetchWalkPage,
@@ -19,6 +20,8 @@ import {
   walkNextBatchLeadPx,
   walkPagesAhead,
   walkSentinelRootMargin,
+  WALK_DESKTOP_BELOW_MODULES,
+  WALK_DESKTOP_INITIAL_MODULES,
   WALK_DESKTOP_MIN_PX,
   WALK_DESKTOP_PREFETCH_PAGES,
   WALK_MAX_INFLIGHT,
@@ -462,11 +465,16 @@ assert.equal(walkModuleImageWarm(0, 8), false);
 assert.equal(walkModuleImageWarm(2, 8), true);
 assert.equal(walkModuleImageWarm(7, 8), true);
 
-// Desktop keeps three screens of feed below the viewport and three pages
-// ahead. A phone still stops at two. The received page is mounted whole:
-// there is no branch that publishes only the next two or three modules.
+// Desktop keeps twelve module cards below the viewport. A full pixel gap
+// or three pages already counted does not stop the next page. A phone
+// still stops at two. The received page is mounted whole.
 assert.equal(walkIsDesktop(WALK_DESKTOP_MIN_PX), true);
 assert.equal(walkIsDesktop(WALK_DESKTOP_MIN_PX - 1), false);
+assert.equal(WALK_DESKTOP_BELOW_MODULES, 12);
+assert.equal(WALK_DESKTOP_INITIAL_MODULES, WALK_DESKTOP_BELOW_MODULES + 2);
+assert.equal(desktopModuleBufferShort(11), true);
+assert.equal(desktopModuleBufferShort(12), false);
+assert.equal(desktopModuleBufferShort(null), true);
 assert.equal(WALK_DESKTOP_PREFETCH_PAGES, 3);
 assert.equal(WALK_MAX_INFLIGHT, 3);
 assert.equal(walkBelowTargetPx(viewport, 1280), viewport * 3);
@@ -497,44 +505,136 @@ const desktop = {
   remainingBelowPx: viewport * 3 - 1,
   fetchCursor: "page-2" as string | null,
   inflightCount: 0,
+  modulesBelow: 11,
 };
 assert.equal(nextWalkBatchAction(desktop).type, "fetch");
-assert.equal(nextWalkBatchAction({ ...desktop, readyCursor: "page-2", pagesAhead: 1 }).type, "append-ready");
+assert.equal(nextWalkBatchAction({ ...desktop, readyCursor: "page-2", pagesAhead: 1, modulesBelow: 12 }).type, "append-ready");
 assert.equal(
   nextWalkBatchAction({
     ...desktop,
-    remainingBelowPx: viewport * 3,
-    pagesAhead: 2,
+    remainingBelowPx: viewport * 8,
+    pagesAhead: WALK_DESKTOP_PREFETCH_PAGES,
     fetchCursor: "page-4",
+    modulesBelow: 11,
   }).type,
   "fetch"
 );
 assert.equal(
   nextWalkBatchAction({
     ...desktop,
-    remainingBelowPx: viewport * 3,
+    remainingBelowPx: viewport * 8,
     pagesAhead: WALK_DESKTOP_PREFETCH_PAGES,
     fetchCursor: "page-5",
+    modulesBelow: WALK_DESKTOP_BELOW_MODULES,
   }).type,
   "wait"
 );
-assert.equal(startsNewWalkRequest(nextWalkBatchAction({ ...desktop, pagesAhead: 3, remainingBelowPx: viewport * 3, fetchCursor: "page-5" })), false);
-// A short tail still asks, even when three pages are already counted ahead.
+assert.equal(
+  startsNewWalkRequest(
+    nextWalkBatchAction({
+      ...desktop,
+      pagesAhead: 3,
+      remainingBelowPx: viewport * 8,
+      fetchCursor: "page-5",
+      modulesBelow: WALK_DESKTOP_BELOW_MODULES,
+    })
+  ),
+  false
+);
+// Eleven cards below still asks, even when three pages and a tall pixel gap are already counted.
 assert.equal(
   nextWalkBatchAction({
     ...desktop,
-    remainingBelowPx: viewport,
+    remainingBelowPx: viewport * 8,
     pagesAhead: 3,
     fetchCursor: "page-5",
+    modulesBelow: WALK_DESKTOP_BELOW_MODULES - 1,
   }).type,
   "fetch"
 );
 assert.equal(nextWalkBatchAction({ ...desktop, inflightCursor: "page-2", inflightCount: 1 }).type, "wait");
 assert.equal(nextWalkBatchAction({ ...desktop, inflightCount: WALK_MAX_INFLIGHT, fetchCursor: "page-9" }).type, "wait");
 assert.equal(nextWalkBatchAction({ ...desktop, fetchCursor: null }).type, "wait");
-assert.equal(nextWalkBatchAction({ ...desktop, hasDeferred: true, pagesAhead: 3, remainingBelowPx: viewport * 5 }).type, "append-deferred");
+assert.equal(
+  nextWalkBatchAction({ ...desktop, hasDeferred: true, pagesAhead: 3, remainingBelowPx: viewport * 5, modulesBelow: 20 }).type,
+  "append-deferred"
+);
 // The phone cap is unchanged at the width just under the desktop breakpoint.
-assert.equal(nextWalkBatchAction({ ...ready, width: WALK_DESKTOP_MIN_PX - 1, pagesAhead: 2 }).type, "wait");
+assert.equal(nextWalkBatchAction({ ...ready, width: WALK_DESKTOP_MIN_PX - 1, pagesAhead: 2, modulesBelow: 0 }).type, "wait");
+
+// Three-module pages keep being requested until twelve cards sit below the fold.
+{
+  const pageSize = 3;
+  let mounted = 2;
+  let later = 4;
+  let cursor: string | null = "p1";
+  const buffered = new Set<string>();
+  let inflight: string | null = null;
+  const fetched: string[] = [];
+  const nextOf = (value: string | null) => {
+    const index = Number(value?.slice(1) ?? "0");
+    return index > 0 && index < 8 ? `p${index + 1}` : null;
+  };
+  const drain = () => {
+    let appendedNow = 0;
+    const measured = Math.max(0, mounted - 2);
+    for (let step = 0; step < 8; step += 1) {
+      const action = nextWalkBatchAction({
+        hasDeferred: later > 0,
+        cursor,
+        inflightCursor: inflight,
+        readyCursor: cursor && buffered.has(cursor) ? cursor : null,
+        busy: false,
+        holdingForPaint: false,
+        now: 5_000,
+        retryAfter: 0,
+        pagesAhead: 9,
+        width: 1440,
+        viewportHeight: 900,
+        remainingBelowPx: 900 * 8,
+        modulesBelow: measured + appendedNow,
+        fetchCursor: inflight ? null : cursor && buffered.has(cursor) ? null : cursor,
+        inflightCount: inflight ? 1 : 0,
+      });
+      if (action.type === "wait" || action.type === "fetch") {
+        if (action.type === "fetch" && inflight !== action.cursor && !fetched.includes(action.cursor)) {
+          fetched.push(action.cursor);
+          inflight = action.cursor;
+        }
+        break;
+      }
+      if (action.type === "append-deferred") {
+        mounted += later;
+        appendedNow += later;
+        later = 0;
+        continue;
+      }
+      if (!cursor || !buffered.has(cursor)) break;
+      mounted += pageSize;
+      appendedNow += pageSize;
+      buffered.delete(cursor);
+      cursor = nextOf(cursor);
+    }
+  };
+  drain();
+  assert.equal(mounted, 6);
+  assert.deepEqual(fetched, ["p1"]);
+  buffered.add("p1");
+  inflight = null;
+  drain();
+  buffered.add("p2");
+  inflight = null;
+  drain();
+  buffered.add("p3");
+  inflight = null;
+  drain();
+  assert.ok(mounted - 2 >= WALK_DESKTOP_BELOW_MODULES);
+  assert.deepEqual(fetched, ["p1", "p2", "p3"]);
+  const stayed = mounted;
+  drain();
+  assert.equal(mounted, stayed);
+  assert.equal(fetched.includes("p4"), false);
+}
 
 for (const count of [2, 3, 6]) {
   const page = Array.from({ length: count }, (_, index) => gallery(`desk-${count}-${index}`, 3));

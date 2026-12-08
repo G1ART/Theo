@@ -10,7 +10,6 @@ import {
   modulesMountedFromPage,
   nextWalkBatchAction,
   pagesStillBelowFold,
-  shouldPrefetchWalkPage,
   startsNewWalkRequest,
   walkCursorToRequest,
   walkFollowupCursor,
@@ -18,6 +17,7 @@ import {
   walkModuleImageWarm,
   walkPagesAhead,
   walkSentinelRootMargin,
+  WALK_DESKTOP_INITIAL_MODULES,
   WALK_PAGE_RETRY_MS,
 } from "@/lib/feed/walk/paging";
 import { openingContinuation, splitFirstScreen } from "@/lib/feed/walk/screen";
@@ -167,6 +167,28 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     return count;
   }
 
+  function readyChainModuleCount(): number {
+    let count = 0;
+    let cursor = cursorRef.current;
+    const seen = new Set<string>();
+    while (cursor && readyRef.current.has(cursor) && !seen.has(cursor) && seen.size < 24) {
+      seen.add(cursor);
+      count += readyRef.current.get(cursor)?.modules.length ?? 0;
+      const next = readyRef.current.get(cursor)?.nextCursor ?? null;
+      cursor = next && next !== cursor ? next : null;
+    }
+    return count;
+  }
+
+  function countModulesBelow(viewportHeight: number): number {
+    const nodes = document.querySelectorAll("[data-feed-module]");
+    let below = 0;
+    for (const node of nodes) {
+      if (node.getBoundingClientRect().top >= viewportHeight) below += 1;
+    }
+    return below;
+  }
+
   function cursorAfterReadyChain(): string | null {
     let cursor = cursorRef.current;
     const seen = new Set<string>();
@@ -205,13 +227,15 @@ export function FeedWalk({ userId, lane, sort }: Props) {
           readyRef.current.set(request, page);
           const nextCursor = page.nextCursor === request ? null : page.nextCursor;
           // The opening frame stays the first screen. Desktop keeps asking
-          // until three pages are in hand. A phone still stops at two.
+          // until the module cards in hand cover the screen plus the buffer
+          // below it. A phone still stops at two pages.
           if (awaitPaintRef.current) {
             const width = window.innerWidth || 0;
             if (walkIsDesktop(width)) {
               const follow = cursorAfterReadyChain();
-              const ahead = countReadyChain() + (inflightRef.current ? 1 : 0);
-              if (follow && shouldPrefetchWalkPage(ahead, width)) prefetchRef.current(follow);
+              const known =
+                modulesRef.current.length + laterRef.current.length + readyChainModuleCount();
+              if (follow && known < WALK_DESKTOP_INITIAL_MODULES) prefetchRef.current(follow);
               return;
             }
             const mount = cursorRef.current;
@@ -371,6 +395,8 @@ export function FeedWalk({ userId, lane, sort }: Props) {
     const height = window.innerHeight || 800;
     const desktop = walkIsDesktop(width);
     const gap = measureFeedGap(height);
+    const measuredBelow = countModulesBelow(height);
+    let appendedNow = 0;
     for (let step = 0; step < 8; step += 1) {
       const cursor = cursorRef.current;
       const inflightCount = inflightRef.current ? 1 : 0;
@@ -390,6 +416,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         width,
         viewportHeight: height,
         remainingBelowPx: gap,
+        modulesBelow: measuredBelow + appendedNow,
         fetchCursor: desktop ? cursorAfterReadyChain() : undefined,
       });
       if (action.type === "wait") break;
@@ -398,6 +425,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         laterRef.current = [];
         const next = appendWalkModules(current, extra);
         if (next !== current) {
+          appendedNow += next.length - current.length;
           current = next;
           changed = true;
         }
@@ -419,6 +447,7 @@ export function FeedWalk({ userId, lane, sort }: Props) {
         if (errorRef.current) markError(false);
         if (appended !== current) {
           if (appended.length > start) {
+            appendedNow += appended.length - start;
             pageStartsRef.current.push(start);
             belowFoldRef.current += 1;
           }
