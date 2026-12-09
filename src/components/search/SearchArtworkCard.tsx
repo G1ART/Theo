@@ -1,19 +1,15 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArtworkSizeCapsule } from "@/components/artwork/ArtworkSizeCapsule";
 import { ArtworkArtistName } from "@/components/artwork/ArtworkArtistName";
 import { CroppedArtworkImage } from "@/components/artwork/CroppedArtworkImage";
 import { setArtworkBack } from "@/lib/artworkBack";
-import { formatIdentityPair, formatUsername } from "@/lib/identity/format";
+import { formatIdentityPair } from "@/lib/identity/format";
 import { readDisplayAdjust } from "@/lib/image/displayAdjust";
-import { pickLocalizedArtworkTitle } from "@/lib/i18n/pickLocalized";
+import { pickLocalizedArtworkTitle, pickLocalizedMedium } from "@/lib/i18n/pickLocalized";
 import { useT } from "@/lib/i18n/useT";
 import { searchArtworkHrefs } from "@/lib/search/artworkQuery";
 import { searchCardShowsAsArtist } from "@/lib/search/credit";
-import { formatArtworkSizeOverlay } from "@/lib/size/format";
-import { useSizeUnitPref } from "@/lib/size/preference";
 import {
   getArtworkImageUrl,
   getExternalArtistClaim,
@@ -28,7 +24,6 @@ type Props = {
 export function SearchArtworkCard({ artwork }: Props) {
   const router = useRouter();
   const { t, locale } = useT();
-  const sizePref = useSizeUnitPref();
   const images = [...(artwork.artwork_images ?? [])].sort(
     (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
   );
@@ -63,10 +58,10 @@ export function SearchArtworkCard({ artwork }: Props) {
     artistUsername,
     artistIsExternal: isExternal,
   });
-  const handle = isExternal ? "" : formatUsername(credited);
   const showArtist = searchCardShowsAsArtist(credited, isExternal);
   const title = pickLocalizedArtworkTitle(artwork, locale);
-  const sizeLabel = formatArtworkSizeOverlay(artwork.size, locale, artwork.size_unit ?? null, sizePref);
+  const medium = pickLocalizedMedium(artwork, locale).trim();
+  const titleLine = [title, artwork.year ? String(artwork.year) : ""].filter(Boolean).join(", ");
 
   function openArtwork() {
     setArtworkBack();
@@ -74,11 +69,11 @@ export function SearchArtworkCard({ artwork }: Props) {
   }
 
   return (
-    <article className="flex h-full flex-col">
+    <article>
       <button
         type="button"
         onClick={openArtwork}
-        className="group flex min-w-0 flex-1 flex-col text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300"
+        className="group block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300"
       >
         <div className="relative aspect-square w-full overflow-hidden bg-zinc-100">
           {imageUrl ? (
@@ -90,32 +85,25 @@ export function SearchArtworkCard({ artwork }: Props) {
               imgClassName="transition-transform duration-300 ease-out group-hover:scale-[1.01]"
             />
           ) : null}
-          <ArtworkSizeCapsule label={sizeLabel} />
         </div>
-        <h3 className="mt-2 truncate text-sm text-zinc-900">{title}</h3>
-        {artwork.year ? <p className="truncate text-xs text-zinc-500">{artwork.year}</p> : null}
       </button>
-      {showArtist ? (
-      <div className="mt-1 flex min-w-0 items-baseline gap-2 text-sm" data-artist-profile={hrefs.artistHref ?? ""}>
-        <ArtworkArtistName
-          name={artistName}
-          isExternal={isExternal}
-          artistUsername={artistUsername}
-          uploader={stored}
-          stopPropagation
-          className="truncate font-medium text-zinc-900 hover:underline"
-        />
-        {hrefs.artistHref && handle && handle !== artistName ? (
-          <Link
-            href={hrefs.artistHref}
-            onClick={(event) => event.stopPropagation()}
-            className="truncate text-xs text-zinc-500 hover:underline"
-          >
-            {handle}
-          </Link>
+      <div className="mt-2" data-search-artwork-caption data-artist-profile={hrefs.artistHref ?? ""}>
+        {showArtist && artistName ? (
+          <ArtworkArtistName
+            name={artistName}
+            isExternal={isExternal}
+            artistUsername={artistUsername}
+            uploader={stored}
+            className="block truncate text-sm text-zinc-900 hover:underline"
+          />
+        ) : null}
+        {titleLine || medium ? (
+          <button type="button" onClick={openArtwork} className="mt-0.5 block w-full text-left">
+            {titleLine ? <p className="text-sm text-zinc-800">{titleLine}</p> : null}
+            {medium ? <p className="text-sm text-zinc-700">{medium}</p> : null}
+          </button>
         ) : null}
       </div>
-      ) : null}
     </article>
   );
 }

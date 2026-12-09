@@ -121,35 +121,37 @@ assert.match(rail, /shellSearchHref\(q\)/);
 assert.match(rail, /disarmListScrollReturn\(\)/);
 assert.match(rail, /type="search"/);
 assert.equal(rail.includes("data-mobile-search"), false, "desktop rail keeps its own field");
-assert.match(rail, /pathname !== "\/search"/);
+assert.match(rail, /pathname === "\/search"/);
+assert.match(rail, /useSearchParams/);
+assert.equal(rail.includes("data-rail-search-spacer"), false, "search keeps the rail pill");
 const railSearchAt = rail.indexOf("data-rail-search");
 const railNetworkAt = rail.indexOf('aria-label={t("rail.myConnection.title")}');
 assert.ok(railSearchAt !== -1 && railSearchAt < railNetworkAt, "rail search stays above network");
-assert.ok(
-  rail.indexOf('pathname !== "/search"') < railSearchAt &&
-    rail.indexOf("data-rail-search-spacer") > railSearchAt &&
-    rail.indexOf("data-rail-search-spacer") < railNetworkAt,
-  "on /search the rail keeps the row height and does not add a second field",
-);
 
 assert.match(results, /searchParams\.get\("q"\)/);
 assert.match(results, /\/search\?q=\$\{encodeURIComponent\(suggestion\)\}/);
-assert.equal((results.match(/<form/g) ?? []).length, 0, "results start under the top bar, with no second field");
+assert.equal((results.match(/<form/g) ?? []).length, 0, "results have no second search field");
 assert.equal(results.includes("data-search-page-chrome"), false);
 assert.match(results, /<SearchArtworkCard/);
-assert.equal(results.includes("PageHeader"), false, "desktop search has no title block");
+assert.equal(results.includes("PageHeader"), false);
 assert.equal(results.includes("search.title"), false);
 assert.equal(results.includes("search.lead"), false);
+assert.match(results, /search\.resultsFor/);
+assert.match(results, /search\.people/);
 assert.match(results, /search\.artworks/);
+assert.match(results, /search\.exhibitions/);
+assert.equal(results.includes("peopleFirst"), false, "sections stay people, artwork, exhibition");
+const resultsBody = results.slice(results.indexOf("data-search-heading"));
+const peopleCall = resultsBody.indexOf("peopleBlock()");
+const worksCall = resultsBody.indexOf("worksBlock()");
+const showsCall = resultsBody.indexOf("showsBlock()");
+assert.ok(peopleCall !== -1 && peopleCall < worksCall && worksCall < showsCall);
 
 assert.equal(isShellRoute("/search"), true, "search uses the same shell as Explore, with no bar above it");
 assert.equal(isShellRoute("/feed"), true);
 const shell = read("src/components/shell/AppShell.tsx");
-assert.match(shell, /data-search-span/);
-assert.match(shell, /w-\[calc\(min\(100vw,1440px\)-14\.5rem-1\.5rem\)\]/);
-assert.match(shell, /left: "calc\(max\(0px, \(100vw - 1440px\) \/ 2\) \+ 14\.5rem\)"/);
-assert.match(shell, /fixed top-8/);
-assert.match(shell, /pathname === "\/search"/);
+assert.equal(shell.includes("data-search-span"), false, "search does not grow a bar across the center");
+assert.equal(shell.includes("SearchSpanBar"), false);
 assert.equal(shell.includes("<Header"), false);
 
 console.log("mobile-header-search.test.ts: ok");

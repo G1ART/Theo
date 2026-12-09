@@ -1,6 +1,23 @@
 # Abstract MVP — HANDOFF (Single Source of Truth)
 
-Last updated: 2026-12-07
+Last updated: 2026-12-08
+
+## 2026-12-08 — 검색 결과는 우상단 검색창과 사람·작품·전시 순
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·변경 없음.**
+
+- 검색 후에도 검색창은 우측 레일 맨 위 알약이다. 가운데로 늘어나던 결과 전용 바는 없다. 돋보기와 입력은 그 칸 안에 있고, 주소의 검색어가 그 칸에 남는다.
+- 본문 머리글은 영어 `Search results for "쿼리"`, 한국어 `"쿼리" 검색 결과`다.
+- 섹션 순서는 사람 → 작품 → 전시다. 제목 옆 개수는 실제 결과 수고, 더 있을 때만 `more >` / `더 보기 >`로 이어서 연다.
+- 사람 행은 원형 아바타, 이름, @핸들, 지역·매체·작품 수, 짧은 소개, 오른쪽 작품 썸네일 최대 두 장이다.
+- 작품은 정사각 2열이다. 아래에 작가 이름, 제목과 연도, 재료가 온다.
+- 전시는 세로 목록이다. 왼쪽은 포스터(포스터 라벨), 오른쪽은 제목, 큐레이터, 갤러리, `View More >` / `더 보기 >`, 날짜는 행의 오른쪽이다.
+- 왼쪽 메뉴와 오른쪽 네트워크·Theo 게시판은 그대로다. 없는 초대나 뉴스를 만들지 않는다. 결과 없는 섹션은 제목과 0, 짧은 빈 문장만 둔다.
+- 검색 점수, 오타, 자연어 매칭은 바꾸지 않았다. 화면 순서와 표시만 바꿨다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/search-results-layout.test.ts`, `mobile-header-search`, `search-expand`, `search-intent`, `search-match`, `search-fold`, `search-typo-sql-contract`, `artwork-search-query`, `credit-name-parity`, `list-scroll-restore`, `feed-mobile-artwork-grid`. 로컬 `/search?q=김`, 로그인 없음. 폭 1440: 검색 칸 308px, x 1108, 늘어난 바 없음. 머리글 `Search results for "김"`. 섹션 People (5) → Artwork (153) → Exhibition (4). 사람 행은 아바타·이름·핸들·작품 수·썸네일 두 장. 작품은 2열(344px)에 작가·제목 연도·재료. 전시는 `(poster)`, 큐레이터, 갤러리, `View More >`, `2026.09.01 – 2026.09.21`. `more >`는 사람 3명 다음 5명까지 열고 사라졌다. 한국어는 `"김" 검색 결과`, 사람·작품·전시, `(포스터)`, `더 보기 >`. 없는 쿼리는 세 섹션 모두 (0)과 "해당하는 결과가 없습니다." 긴 쿼리도 칸 너비 308px. 폭 390은 기존 헤더 검색 줄이고 섹션 순서는 같다.
 
 ## 2026-12-07 — PC 피드는 3개 챕터로 쪼개지 않고 한 번에 이어서
 

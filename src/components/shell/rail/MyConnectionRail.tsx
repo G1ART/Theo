@@ -2,8 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import { useT } from "@/lib/i18n/useT";
 import { supabase } from "@/lib/supabase/client";
 import {
@@ -35,22 +35,63 @@ import { CommunityPulseStrip } from "./CommunityPulseStrip";
  *   2. Suggestions — top 2 recs from `getPeopleRecommendations` with
  *      the `follow_graph` lane (parity with the /people default).
  *
- * The header carries a top-of-column search bar. A query opens
- * `/search` (works and people). An empty submit still opens `/people`.
+ * The header carries a top-of-column search pill. A query opens
+ * `/search`. An empty submit still opens `/people`.
  * The mobile header magnifier uses the same `shellSearchHref`.
- * On `/search` the center column already has the only field, so this
- * bar is not rendered there. Other pages keep it.
+ * On `/search` this same pill stays in the rail — it does not grow
+ * across the center column — and it shows the current query.
  * "more >" routes to `/my/network`.
  *
  * All fetches are self-contained (`use client` + `useEffect`); rail
  * data must never depend on main-column state or we'd reintroduce the
  * per-page rail coupling we deliberately removed.
  */
-export function MyConnectionRail() {
-  const { t, locale } = useT();
+function RailSearchForm() {
+  const { t } = useT();
   const router = useRouter();
   const pathname = usePathname();
-  const [q, setQ] = useState("");
+  const params = useSearchParams();
+  const qFromUrl = pathname === "/search" ? (params.get("q") ?? "") : "";
+  const [q, setQ] = useState(qFromUrl);
+
+  useEffect(() => {
+    if (pathname === "/search") setQ(qFromUrl);
+  }, [pathname, qFromUrl]);
+
+  function submitSearch(e: React.FormEvent) {
+    e.preventDefault();
+    disarmListScrollReturn();
+    const href = shellSearchHref(q);
+    if (pathname === "/search") router.replace(href);
+    else router.push(href);
+  }
+
+  return (
+    <form data-rail-search onSubmit={submitSearch} className="relative" role="search">
+      <input
+        type="search"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder={t("shell.searchPlaceholder")}
+        aria-label={t("shell.searchPlaceholder")}
+        className="w-full rounded-full border border-zinc-300 bg-white py-2 pl-4 pr-10 text-sm text-zinc-800 placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-none"
+      />
+      <button
+        type="submit"
+        aria-label={t("shell.searchSubmit")}
+        className="absolute right-1 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-zinc-500 hover:text-zinc-900"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <circle cx="11" cy="11" r="7" stroke="currentColor" strokeWidth="2" />
+          <path d="m20 20-3.5-3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      </button>
+    </form>
+  );
+}
+
+export function MyConnectionRail() {
+  const { t, locale } = useT();
 
   const [invitations, setInvitations] = useState<NotificationRow[] | null>(null);
   const [suggestions, setSuggestions] = useState<PeopleRec[] | null>(null);
@@ -96,13 +137,6 @@ export function MyConnectionRail() {
     };
   }, []);
 
-  function submitSearch(e: React.FormEvent) {
-    e.preventDefault();
-    // A search from the rail is a new entry, not a return from a detail.
-    disarmListScrollReturn();
-    router.push(shellSearchHref(q));
-  }
-
   async function handleAccept(row: NotificationRow) {
     if (!row.actor_id) return;
     setInvitations((prev) => (prev ?? []).filter((r) => r.id !== row.id));
@@ -120,36 +154,9 @@ export function MyConnectionRail() {
 
   return (
     <div className="flex flex-col gap-3">
-      {pathname !== "/search" ? (
-      <form data-rail-search onSubmit={submitSearch} className="relative">
-        <input
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder={t("shell.searchPlaceholder")}
-          aria-label={t("shell.searchPlaceholder")}
-          className="w-full rounded-full border border-zinc-300 bg-white py-2 pl-4 pr-10 text-sm text-zinc-800 placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-none"
-        />
-        <button
-          type="submit"
-          aria-label={t("shell.searchSubmit")}
-          className="absolute right-1 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-zinc-500 hover:text-zinc-900"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-            <circle cx="11" cy="11" r="7" stroke="currentColor" strokeWidth="2" />
-            <path d="m20 20-3.5-3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-        </button>
-      </form>
-      ) : (
-        <div
-          data-rail-search-spacer
-          aria-hidden
-          className="w-full rounded-full border border-transparent py-2 text-sm"
-        >
-          &nbsp;
-        </div>
-      )}
+      <Suspense fallback={<div className="h-10 w-full" aria-hidden />}>
+        <RailSearchForm />
+      </Suspense>
 
       <section aria-label={t("rail.myConnection.title")}>
         <div className="mb-2 flex items-baseline justify-between">
