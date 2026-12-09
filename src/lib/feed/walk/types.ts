@@ -134,6 +134,13 @@ export type WalkCursor = {
   off: number;
   /** `p:|w:|e:` keys already placed, so the next page does not repeat them. */
   used: string[];
+  /**
+   * Seed for this refresh. Scroll pages copy it so the order does not
+   * change mid-feed. Older cursors omit it and keep pool order.
+   */
+  seed?: number;
+  /** Work ids from the previous refresh's top, held behind this refresh. */
+  back?: string[];
 };
 
 export type WalkCopy = {

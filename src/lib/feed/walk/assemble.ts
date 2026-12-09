@@ -2,6 +2,7 @@ import { keepVisibleModules } from "./content";
 import { decodeCursor, encodeCursor, retainUsed } from "./cursor";
 import { pickExhibitionThumbs } from "./exhibitionThumbs";
 import { isFilledSlot } from "./fill";
+import { mixWalkPools, orderPeerModules, readFeedBack, readFeedSeed, TOP_ARTIST_RUN, TOP_WORK_SPAN, type TopRun } from "./mix";
 import type {
   FeedModule,
   WalkCopy,
@@ -74,6 +75,12 @@ export type AssembleInput = {
    * works into rows instead of one gallery per response.
    */
   packWorks?: boolean;
+  /** Refresh seed. 0 keeps the pool order used by older callers. */
+  seed?: number;
+  /** Work ids held behind the opening of this refresh. */
+  back?: readonly string[];
+  /** Artist-run budget for the opening response. Later pages leave it unset. */
+  topRun?: TopRun;
 };
 
 type Indexes = {
@@ -91,6 +98,7 @@ type Ctx = {
   idx: Indexes;
   used: Set<string>;
   gate?: Gate;
+  topRun?: TopRun;
 };
 
 type FillMode = "strict" | "loose";
@@ -100,9 +108,24 @@ function blankPage(): WalkPage {
 }
 
 export function assembleWalk(input: AssembleInput): WalkPage {
-  if (input.desktop !== true) return assembleChapter(input);
-  const target = input.cursor ? DESKTOP_WALK_NEXT_MODULES : DESKTOP_WALK_FIRST_MODULES;
-  return assembleDesktopPage(input, target);
+  const prepared = prepareWalk(input);
+  if (prepared.desktop !== true) return assembleChapter(prepared);
+  const target = prepared.cursor ? DESKTOP_WALK_NEXT_MODULES : DESKTOP_WALK_FIRST_MODULES;
+  const page = assembleDesktopPage(prepared, target);
+  return { ...page, modules: orderPeerModules(page.modules, prepared.seed ?? 0) };
+}
+
+function prepareWalk(input: AssembleInput): AssembleInput {
+  const seed = readFeedSeed(input.seed ?? input.cursor?.seed);
+  const back = readFeedBack(input.back ?? input.cursor?.back);
+  const opening = input.cursor == null && (seed > 0 || back.length > 0);
+  return {
+    ...input,
+    seed,
+    back,
+    topRun: opening ? { last: "", run: 0, left: TOP_WORK_SPAN } : undefined,
+    pools: mixWalkPools(input.pools, { seed, back, lane: input.lane, viewer: input.viewer }),
+  };
 }
 
 /**
@@ -125,6 +148,9 @@ function assembleDesktopPage(input: AssembleInput, target: number): WalkPage {
       pools: input.pools,
       cursor,
       packWorks: true,
+      seed: input.seed,
+      back: input.back,
+      topRun: input.topRun,
     });
     if (page.modules.length === 0) break;
     let added = 0;
@@ -171,9 +197,12 @@ function assembleChapter(input: AssembleInput): WalkPage {
   const start = input.cursor;
   const used = new Set(start?.used ?? []);
   const idx = indexPools(input.pools);
-  const si0 = (start?.si ?? 0) % rotation.length;
+  const seed = input.seed ?? 0;
+  const back = input.back ?? [];
+  const si0 =
+    (start ? start.si : seed > 0 && rotation.length > 1 ? seed % rotation.length : 0) % rotation.length;
   const off = start?.off ?? 0;
-  const ctx: Ctx = { viewer: input.viewer, pools: input.pools, idx, used };
+  const ctx: Ctx = { viewer: input.viewer, pools: input.pools, idx, used, topRun: input.topRun };
 
   if (unseenCatalog(ctx).length === 0 && input.pools.catalogOpen !== true) {
     return blankPage();
@@ -181,24 +210,30 @@ function assembleChapter(input: AssembleInput): WalkPage {
 
   // Following is its own lane. It does not borrow exhibition scenarios.
   if (rotation.length === 1 && rotation[0] === "following") {
-    return walkRotation(ctx, rotation, si0, off, null, "strict") ?? blankPage();
+    return walkRotation(ctx, rotation, si0, off, null, "strict", seed, back) ?? blankPage();
   }
 
-  const strict = walkRotation(ctx, rotation, si0, off, null, "strict");
+  const strict = walkRotation(ctx, rotation, si0, off, null, "strict", seed, back);
   if (strict && hasNonArtwork(strict.modules)) return strict;
 
-  const loose = walkRotation(ctx, rotation, si0, off, null, "loose");
+  const loose = walkRotation(ctx, rotation, si0, off, null, "loose", seed, back);
   if (loose && hasNonArtwork(loose.modules)) return loose;
 
   // Used exhibitions/people blocked every scenario. Release older ids and
   // start at the next scenario instead of padding with artwork galleries.
   const released = releaseForNewPass(used);
   if (released.size < used.size && filledShows(ctx).length > 0) {
-    const passCtx: Ctx = { viewer: ctx.viewer, pools: ctx.pools, idx: ctx.idx, used: released };
+    const passCtx: Ctx = {
+      viewer: ctx.viewer,
+      pools: ctx.pools,
+      idx: ctx.idx,
+      used: released,
+      topRun: ctx.topRun,
+    };
     const nextSi = (si0 + 1) % rotation.length;
-    const againStrict = walkRotation(passCtx, rotation, nextSi, off, used, "strict");
+    const againStrict = walkRotation(passCtx, rotation, nextSi, off, used, "strict", seed, back);
     if (againStrict && hasNonArtwork(againStrict.modules)) return againStrict;
-    const againLoose = walkRotation(passCtx, rotation, nextSi, off, used, "loose");
+    const againLoose = walkRotation(passCtx, rotation, nextSi, off, used, "loose", seed, back);
     if (againLoose && hasNonArtwork(againLoose.modules)) return againLoose;
   }
 
@@ -214,7 +249,9 @@ function assembleChapter(input: AssembleInput): WalkPage {
     used,
     (si0 + 1) % rotation.length,
     off,
-    catalogStillOpen(ctx, touch)
+    catalogStillOpen(ctx, touch),
+    seed,
+    back
   );
 }
 
@@ -248,17 +285,35 @@ function walkRotation(
   si0: number,
   off: number,
   history: Set<string> | null,
-  mode: FillMode
+  mode: FillMode,
+  seed: number,
+  back: readonly string[]
 ): WalkPage | null {
   let si = si0;
   for (let n = 0; n < rotation.length; n++) {
     const name = rotation[si]!;
+    const savedRun = ctx.topRun ? { ...ctx.topRun } : null;
     const built = buildScenario(name, ctx, mode);
     if (built && ctx.gate) padPairGrids(ctx, ctx.gate, built.modules);
     const modules = built ? keepVisibleModules(built.modules).slice(0, PAGE_MAX) : [];
     const followingLane = rotation.length === 1 && rotation[0] === "following";
     if (built && modules.length > 0 && (followingLane || hasNonArtwork(modules))) {
-      return finishPage(name, modules, visibleTouch(ctx, modules, built.touch), history ?? ctx.used, (si + 1) % rotation.length, off);
+      return finishPage(
+        name,
+        modules,
+        visibleTouch(ctx, modules, built.touch),
+        history ?? ctx.used,
+        (si + 1) % rotation.length,
+        off,
+        true,
+        seed,
+        back
+      );
+    }
+    if (savedRun && ctx.topRun) {
+      ctx.topRun.last = savedRun.last;
+      ctx.topRun.run = savedRun.run;
+      ctx.topRun.left = savedRun.left;
     }
     si = (si + 1) % rotation.length;
   }
@@ -272,24 +327,27 @@ function finishPage(
   history: Set<string>,
   nextSi: number,
   off: number,
-  more = true
+  more = true,
+  seed = 0,
+  back: readonly string[] = []
 ): WalkPage {
   const committed = new Set(history);
   for (const key of touch) {
     committed.delete(key);
     committed.add(key);
   }
+  const cursor: WalkCursor = {
+    v: 1,
+    si: nextSi,
+    off: off + 1,
+    used: retainUsed([...committed]),
+  };
+  if (seed > 0) cursor.seed = seed;
+  if (back.length > 0) cursor.back = [...back];
   return {
     scenario,
     modules,
-    nextCursor: more
-      ? encodeCursor({
-          v: 1,
-          si: nextSi,
-          off: off + 1,
-          used: retainUsed([...committed]),
-        })
-      : null,
+    nextCursor: more ? encodeCursor(cursor) : null,
   };
 }
 
@@ -502,13 +560,52 @@ function openGate(ctx: Ctx): Gate {
     },
     takeSome(works, min, max) {
       const picked: WalkWork[] = [];
+      const deferred: WalkWork[] = [];
       const cap = Math.max(min, max);
+      const savedRun = ctx.topRun ? { ...ctx.topRun } : null;
+      const runOk = (work: WalkWork) => {
+        const run = ctx.topRun;
+        if (!run || run.left <= 0) return true;
+        return run.run < TOP_ARTIST_RUN || work.artistId !== run.last;
+      };
+      const note = (work: WalkWork) => {
+        const run = ctx.topRun;
+        if (!run || run.left <= 0) return;
+        if (work.artistId === run.last) run.run += 1;
+        else {
+          run.last = work.artistId;
+          run.run = 1;
+        }
+        run.left -= 1;
+      };
+      const restoreRun = () => {
+        if (!savedRun || !ctx.topRun) return;
+        ctx.topRun.last = savedRun.last;
+        ctx.topRun.run = savedRun.run;
+        ctx.topRun.left = savedRun.left;
+      };
       for (const work of works) {
         if (picked.length === cap) break;
         if (!workOk(work)) continue;
+        if (!runOk(work)) {
+          deferred.push(work);
+          continue;
+        }
         picked.push(work);
+        note(work);
       }
-      if (picked.length < min) return null;
+      if (picked.length < cap) {
+        for (const work of deferred) {
+          if (picked.length === cap) break;
+          if (!workOk(work)) continue;
+          picked.push(work);
+          note(work);
+        }
+      }
+      if (picked.length < min) {
+        restoreRun();
+        return null;
+      }
       for (const work of picked) claim(keyW(work.id));
       if (max === TRIO && picked.length < PAIR_GRID) {
         const rest: WalkWork[] = [];
@@ -1841,7 +1938,7 @@ function storyPublic(
     .filter((work): work is WalkWork => !!work);
   const showIds = new Set(showWorks.map((work) => work.id));
   const outside = loose.filter((work) => !showIds.has(work.id));
-  const gallery = gate.takeWorks(outside.length >= TRIO ? outside : loose, TRIO);
+  const gallery = gate.takeWorks(ctx.topRun ? loose : outside.length >= TRIO ? outside : loose, TRIO);
   const show = gate.takeExhibition(exhibition);
   if (!gallery || !show) return null;
 

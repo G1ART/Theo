@@ -1,3 +1,4 @@
+import { readFeedBack, readFeedSeed } from "./mix";
 import type { WalkCursor } from "./types";
 
 const MAX_USED_WORKS = 4000;
@@ -51,7 +52,16 @@ export function decodeCursor(raw: string | null | undefined): WalkCursor | null 
     const used = Array.isArray(json.used)
       ? retainUsed(json.used.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 80))
       : [];
-    return { v: 1, si, off, used };
+    const seed = readFeedSeed(json.seed);
+    const back = readFeedBack(json.back);
+    return {
+      v: 1,
+      si,
+      off,
+      used,
+      ...(seed ? { seed } : {}),
+      ...(back.length ? { back } : {}),
+    };
   } catch {
     return null;
   }

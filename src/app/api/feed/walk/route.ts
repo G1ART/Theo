@@ -3,6 +3,14 @@ import { createClient } from "@supabase/supabase-js";
 import { assembleWalk } from "@/lib/feed/walk/assemble";
 import { decodeCursor } from "@/lib/feed/walk/cursor";
 import { loadWalkPools } from "@/lib/feed/walk/loadPools";
+import {
+  FEED_TOP_COOKIE,
+  FEED_TOP_MAX_AGE,
+  freshFeedSeed,
+  parseFeedTopCookie,
+  serializeFeedTop,
+  topWorkIds,
+} from "@/lib/feed/walk/mix";
 import { walkDesktopSurface } from "@/lib/feed/walk/paging";
 import type { Locale } from "@/lib/i18n/locale";
 
@@ -10,7 +18,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * One page of the main-feed walk. The client appends `modules` in order.
- * It does not choose or shuffle the scenario.
+ * A refresh gets a new seed. Scroll pages send that seed back on the cursor.
  */
 export async function POST(request: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "";
@@ -64,17 +72,38 @@ export async function POST(request: Request) {
     desktop,
   });
   const loadedAt = Date.now();
-  const page = assembleWalk({ lane, viewer, pools, cursor, desktop });
+  const continued = cursor != null;
+  const seed = continued ? (cursor.seed ?? 0) : freshFeedSeed();
+  const back = continued ? (cursor.back ?? []) : parseFeedTopCookie(request.headers.get("cookie"));
+  const page = assembleWalk({ lane, viewer, pools, cursor, desktop, seed, back });
   const assembleMs = Date.now() - loadedAt;
   const loadMs = loadedAt - started;
   const totalMs = loadMs + assembleMs;
   console.info(
-    `[feed.walk] lane=${lane} desktop=${desktop ? 1 : 0} off=${cursor?.off ?? 0} loadMs=${loadMs} assembleMs=${assembleMs} totalMs=${totalMs} scenario=${page.scenario ?? "none"} modules=${page.modules.length} waves=${timing.waves.join("+") || "-"} skipped=${timing.skipped.join(",") || "-"}`
+    `[feed.walk] lane=${lane} desktop=${desktop ? 1 : 0} off=${cursor?.off ?? 0} seed=${seed} loadMs=${loadMs} assembleMs=${assembleMs} totalMs=${totalMs} scenario=${page.scenario ?? "none"} modules=${page.modules.length} waves=${timing.waves.join("+") || "-"} skipped=${timing.skipped.join(",") || "-"}`
   );
-  return NextResponse.json({ ...page, lane }, {
-    headers: {
-      "cache-control": "no-store",
-      "server-timing": `load;dur=${loadMs}, assemble;dur=${assembleMs}, total;dur=${totalMs}`,
-    },
-  });
+  const response = NextResponse.json(
+    { ...page, lane },
+    {
+      headers: {
+        "cache-control": "no-store",
+        "server-timing": `load;dur=${loadMs}, assemble;dur=${assembleMs}, total;dur=${totalMs}`,
+      },
+    }
+  );
+  if (!continued) {
+    const top = topWorkIds(page.modules);
+    if (top.length > 0) {
+      response.cookies.set({
+        name: FEED_TOP_COOKIE,
+        value: serializeFeedTop(top),
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: FEED_TOP_MAX_AGE,
+        secure: process.env.NODE_ENV === "production",
+      });
+    }
+  }
+  return response;
 }
