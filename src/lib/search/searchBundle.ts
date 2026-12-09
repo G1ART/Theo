@@ -1,6 +1,7 @@
 import { hasPublicLinkableUsername } from "@/lib/identity/format";
 import { findArtworkIdsForQuery } from "@/lib/search/findArtworkIds";
-import { findExhibitionsForQuery, type SearchExhibition } from "@/lib/search/findExhibitions";
+import { mergeExhibitionHits, profileIdsMatchingName } from "@/lib/search/exhibitionParticipation";
+import { findExhibitionsForQuery, findParticipantExhibitions, type SearchExhibition } from "@/lib/search/findExhibitions";
 import {
   assembleSearchPeople,
   classifySearchIntent,
@@ -50,7 +51,7 @@ export async function prepareSearch(raw: string): Promise<SearchBundle> {
   const query = raw.trim();
   if (!query) return { intent: "work", artworkIds: [], people: [], exhibitions: [], peopleFromNames: false };
 
-  const [peopleRes, ids, related, exhibitions] = await Promise.all([
+  const [peopleRes, ids, related, textShows] = await Promise.all([
     searchPeople({ q: query, limit: 20 }),
     findArtworkIdsForQuery({ query, mode: "public", limit: ID_CAP }),
     searchArtistsByArtwork({ q: query, limit: 40 }),
@@ -58,7 +59,10 @@ export async function prepareSearch(raw: string): Promise<SearchBundle> {
   ]);
   const people = (peopleRes.data ?? []).filter((person) => hasPublicLinkableUsername(person));
   const { intent, personId } = classifySearchIntent(query, people);
-  const rows = await publicArtistIds(ids);
+  const [rows, participantShows] = await Promise.all([
+    publicArtistIds(ids),
+    findParticipantExhibitions(profileIdsMatchingName(query, people)),
+  ]);
   const artworkIds = orderArtworkIds(rows, intent === "work" ? null : personId);
   const relatedPeople = (related.data ?? []).filter((person) => hasPublicLinkableUsername(person));
   const listed = assembleSearchPeople(query, intent, personId, people, relatedPeople);
@@ -66,7 +70,7 @@ export async function prepareSearch(raw: string): Promise<SearchBundle> {
     intent,
     artworkIds,
     people: listed,
-    exhibitions,
+    exhibitions: mergeExhibitionHits(textShows, participantShows),
     peopleFromNames: people.length > 0,
   };
 }

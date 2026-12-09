@@ -2,6 +2,18 @@
 
 Last updated: 2026-12-08
 
+## 2026-12-08 — 작가 이름 검색에 참여 전시를 포함
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·변경 없음.**
+
+- 원인: 전시 검색은 제목, 장소, 호스트, 기획자 글자만 본다. 현혜명(`heimyunghyun`)은 `빛의 순간을 기억하는 정원`(live, 2026-07-18–2026-08-15, The Green Gallery, 기획 김현민)의 기획자도 호스트도 아니다. 프로필 전시 탭은 그 작가의 작품이 `exhibition_works`에 있으면 전시를 보여 준다. 이 정원은 그 작가 `artworks.artist_id` 작품이 전시에 들어가 있어서 탭에 있다. 이름 검색은 그 관계를 안 봐서 전시는 0이었다.
+- 표시 이름, 현지어 이름, 핸들로 찾은 사람의 참여 전시를 전시 결과에 더한다. 프로필 전시 탭과 같은 관계다. 기획·호스트(`projects.curator_id`, `host_profile_id`), 클레임된 외부 기획(`external_artists.claimed_profile_id` → `projects.external_curator_id`), 공개 작품이 들어 있는 전시(`exhibition_works` → `artworks.artist_id`). 공개 검색은 기존처럼 live, ended만.
+- 제목·기획자 글자 매칭은 앞에 그대로 둔다. 같은 전시는 한 번. 오타·자연어, 검색창 위치, 머리글, 사람 → 작품 → 전시 순서는 그대로. 피드, PDF, 셀렉션은 안 건드렸다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/search-exhibition-participants.test.ts`, `search-results-layout`, `search-expand`, `search-intent`, `search-match`, `search-fold`, `search-typo-sql-contract`, `artwork-search-query`. 작가 이름이 제목에 없어도 참여 전시가 남고, 제목 매칭은 남으며, 같은 전시는 한 번. 로컬 `/search?q=현혜명`, 로그인 없음. 한국어: `"현혜명" 검색 결과`, 사람 (1), 작품 (400), 전시 (1) `빛의 순간을 기억하는 정원`, 큐레이터 김현민, 갤러리 The Green Gallery, `2026.07.18 – 2026.08.15`. 핸들 `heimyunghyun`도 같은 전시 1개. 제목 검색과 기획자 `김현민` 검색에도 그 정원이 한 번 있고, 기획자 검색의 다른 전시 3개는 남았다.
+
 ## 2026-12-08 — 메인 피드 상단은 새로고침 시드와 네트워크로 바뀐다
 
 > **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.

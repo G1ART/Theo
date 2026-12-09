@@ -223,3 +223,84 @@ export async function findExhibitionsForQuery(query: string, limit = SHOW_CAP): 
     .filter((id) => id.length > 0);
   return withPosters(await loadShows(ids.slice(0, cap)));
 }
+
+const PARTICIPANT_CAP = 20;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type DatedId = { id: string; created_at: string | null };
+
+function datedIds(data: unknown): DatedId[] {
+  if (!Array.isArray(data)) return [];
+  const rows: DatedId[] = [];
+  for (const row of data) {
+    if (!row || typeof row !== "object") continue;
+    const id = "id" in row && typeof row.id === "string" ? row.id : "";
+    if (!UUID_RE.test(id)) continue;
+    const created = "created_at" in row && typeof row.created_at === "string" ? row.created_at : null;
+    rows.push({ id, created_at: created });
+  }
+  return rows;
+}
+
+/**
+ * Shows this person is on, using the profile exhibition tab's links:
+ * curator or host, claimed external curator, or a public work of theirs
+ * in `exhibition_works`. Live and ended only, same as title search.
+ */
+export async function findParticipantExhibitions(
+  profileIds: readonly string[],
+  limit = SHOW_CAP,
+): Promise<SearchExhibition[]> {
+  const ids = profileIds.filter((id, index) => UUID_RE.test(id) && profileIds.indexOf(id) === index).slice(0, PARTICIPANT_CAP);
+  if (ids.length === 0) return [];
+  const cap = Math.min(Math.max(limit, 1), SHOW_CAP);
+  const idList = ids.join(",");
+  const [hosted, worked, externals] = await Promise.all([
+    supabase
+      .from("projects")
+      .select("id, created_at")
+      .eq("project_type", "exhibition")
+      .in("status", ["live", "ended"])
+      .or(`curator_id.in.(${idList}),host_profile_id.in.(${idList})`)
+      .order("created_at", { ascending: false })
+      .limit(cap),
+    supabase
+      .from("projects")
+      .select("id, created_at, exhibition_works!inner(artworks!inner(artist_id))")
+      .eq("project_type", "exhibition")
+      .in("status", ["live", "ended"])
+      .in("exhibition_works.artworks.artist_id", ids)
+      .eq("exhibition_works.artworks.visibility", "public")
+      .limit(1, { foreignTable: "exhibition_works" })
+      .order("created_at", { ascending: false })
+      .limit(cap),
+    supabase.from("external_artists").select("id").in("claimed_profile_id", ids).limit(40),
+  ]);
+  const found = [
+    ...datedIds(hosted.data),
+    ...datedIds(worked.data),
+  ];
+  const extIds = datedIds(externals.data).map((row) => row.id);
+  if (extIds.length > 0) {
+    const invited = await supabase
+      .from("projects")
+      .select("id, created_at")
+      .eq("project_type", "exhibition")
+      .in("status", ["live", "ended"])
+      .in("external_curator_id", extIds)
+      .order("created_at", { ascending: false })
+      .limit(cap);
+    found.push(...datedIds(invited.data));
+  }
+  found.sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const row of found) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    ordered.push(row.id);
+    if (ordered.length >= cap) break;
+  }
+  return withPosters(await loadShows(ordered));
+}
