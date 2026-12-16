@@ -2,6 +2,18 @@
 
 Last updated: 2026-12-16
 
+## 2026-12-16 — 현혜명 미기재 혼합재료 PDF는 캔버스
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·변경 없음.**
+
+- 원인: `1cf865d`는 프로필 id를 PDF 조립(`planWork`, artwork-pdf `pageInput`)에 이미 넘겼다. 저장된 현혜명 재료 317점은 한글 `혼합재료 (지지체 미기재)`가 아니라 `Mixed media`다. `medium`/`medium_en`이 그 영어인 경우가 248점, `medium_ko`만 그 영어인 경우가 69점이다. 그 영어는 캔버스 문장으로 바뀌었지만 슬래시 병기 `캔버스에 혼합 재료 / Mixed media on canvas`였다. 한글 `혼합재료 (지지체 미기재)`와 영어 `Mixed media`가 같이 있으면 미기재로 남았고, 지지체 없는 `혼합재료`만 있는 경우도 남았다.
+- 이 작가(프로필 `8b4dc6e1-d9f7-4ac9-a626-ef61566af657`, 핸들 `heimyunghyun`, 표시 이름 `현혜명`)만, 지지체 없는 혼합재료의 PDF 재료 줄은 `캔버스에 혼합 재료 (Mixed media on canvas)`다. 해당 값: `혼합재료 (지지체 미기재)`, `Mixed media`, `Mixed media (support not specified)`, 한글이 그 문장이고 영어가 `Mixed media`인 경우, 지지체가 비어 있는 `혼합재료`. 우드 패널은 `목재 패널에 혼합재료 / Mixed media on wood panel`이다. 다른 작가의 미기재는 `혼합재료 (지지체 미기재) / Mixed media (support not specified)`이다. 저장된 재료 값은 그대로다.
+- 제목, 작가, 연도, 크기, 가격, 꼬리말, 테마, 글꼴, 180dpi는 그대로다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/selection-pdf.test.ts` 통과. 로그인 없이 재료 문자열만 확인.
+
 ## 2026-12-16 — 셀렉션 PDF 재료를 한영으로 병기
 
 > **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.

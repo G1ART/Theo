@@ -18,6 +18,8 @@ export const MIXED_NO_SUPPORT_EN = "Mixed media (support not specified)";
 export const HEI_MYUNG_HYUN_ID = "8b4dc6e1-d9f7-4ac9-a626-ef61566af657";
 export const HEI_MIXED_CANVAS_KO = "캔버스에 혼합 재료";
 export const HEI_MIXED_CANVAS_EN = "Mixed media on canvas";
+/** Printed medium line. Parentheses, so it is not the usual slash pair. */
+export const HEI_MIXED_CANVAS_LINE = `${HEI_MIXED_CANVAS_KO} (${HEI_MIXED_CANVAS_EN})`;
 
 export type MediumArtist = {
   artistId?: string | null;
@@ -167,11 +169,27 @@ export function translateMedium(english: string): Pair | null {
   return materialOf(clean);
 }
 
+function bareMixed(value: string): boolean {
+  const text = cleanText(value);
+  if (!text) return false;
+  if (text === MIXED_NO_SUPPORT_KO || text === "혼합재료" || text === "혼합 재료") return true;
+  if (text === MIXED_NO_SUPPORT_EN) return true;
+  if (hasHangul(text)) return false;
+  return text.toLowerCase() === "mixed media";
+}
+
+/** Mixed media with no support named on either side. Wood, canvas, and paper stay out. */
 function isUnspecifiedMixed(ko: string, en: string): boolean {
-  if (ko === MIXED_NO_SUPPORT_KO && (en === "" || en === MIXED_NO_SUPPORT_EN)) return true;
-  if (en === MIXED_NO_SUPPORT_EN && ko === "") return true;
-  if (hasHangul(ko) || hasHangul(en)) return false;
-  return (en || ko).toLowerCase() === "mixed media";
+  if (supportTag(`${ko} ${en}`)) return false;
+  const sides = [ko, en].filter((side) => side.length > 0);
+  return sides.length > 0 && sides.every(bareMixed);
+}
+
+function heiCanvasCaption(ko: string, en: string, artist: MediumArtist): { ko: string; en: string } | null {
+  if (!isHeiMyungHyun(artist)) return null;
+  const already = ko === HEI_MIXED_CANVAS_KO && en === HEI_MIXED_CANVAS_EN;
+  if (!already && !isUnspecifiedMixed(ko, en)) return null;
+  return { ko: HEI_MIXED_CANVAS_KO, en: HEI_MIXED_CANVAS_EN };
 }
 
 export type SupportTag =
@@ -222,9 +240,12 @@ export function mediumLine(input: {
   const overrideKo = cleanText(input.overrideKo);
   const overrideEn = cleanText(input.overrideEn);
   if (overrideKo || overrideEn) {
-    const ko = overrideKo;
-    const en = overrideEn;
+    const canvas = heiCanvasCaption(overrideKo, overrideEn, input);
+    const ko = canvas?.ko ?? overrideKo;
+    const en = canvas?.en ?? overrideEn;
+    if (canvas) return { text: HEI_MIXED_CANVAS_LINE, warning: null, ko, en };
     const warning = ko && en && supportsConflict(ko, en) ? "conflict" : null;
+    if (warning) return { text: MEDIUM_UNSPECIFIED, warning, ko: "", en: "" };
     return { text: joinMedium(ko, en), warning, ko, en };
   }
 
@@ -261,15 +282,16 @@ export function mediumLine(input: {
     const known = KO_TO_EN.get(ko);
     if (known) en = known;
   }
-  if (isHeiMyungHyun(input) && isUnspecifiedMixed(ko, en)) {
-    ko = HEI_MIXED_CANVAS_KO;
-    en = HEI_MIXED_CANVAS_EN;
+  const canvas = heiCanvasCaption(ko, en, input);
+  if (canvas) {
+    ko = canvas.ko;
+    en = canvas.en;
   }
   if (!ko && !en) return { text: "", warning: "missing", ko: "", en: "" };
-  if (ko && en && supportsConflict(ko, en)) {
+  if (!canvas && ko && en && supportsConflict(ko, en)) {
     return { text: MEDIUM_UNSPECIFIED, warning: "conflict", ko: "", en: "" };
   }
-  return { text: joinMedium(ko, en), warning: null, ko, en };
+  return { text: canvas ? HEI_MIXED_CANVAS_LINE : joinMedium(ko, en), warning: null, ko, en };
 }
 
 function supportsConflict(ko: string, en: string): boolean {
