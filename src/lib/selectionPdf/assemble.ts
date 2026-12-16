@@ -82,6 +82,7 @@ export type ArtworkSource = {
   }[];
   artistKo: string | null;
   artistEn: string | null;
+  artistHandle?: string | null;
 };
 
 export type PlanWork = {
@@ -93,6 +94,7 @@ export type PlanWork = {
   yearLabel: string;
   artistKo: string;
   artistEn: string;
+  artistHandle: string;
   artistLine: string;
   artistMissing: boolean;
   mediumKo: string;
@@ -122,6 +124,7 @@ export function planWork(source: ArtworkSource | null, id: string, selectionInde
       yearLabel: "",
       artistKo: "",
       artistEn: "",
+      artistHandle: "",
       artistLine: "",
       artistMissing: true,
       mediumKo: "",
@@ -146,6 +149,9 @@ export function planWork(source: ArtworkSource | null, id: string, selectionInde
     mediumKo: source.mediumKo,
     mediumEn: source.mediumEn,
     legacy: source.medium,
+    artistId: source.artistId,
+    artistHandle: source.artistHandle,
+    artistNameKo: source.artistKo,
   });
   const dimensions = dimensionCaption({
     size: source.size,
@@ -170,6 +176,7 @@ export function planWork(source: ArtworkSource | null, id: string, selectionInde
     yearLabel: yearLabel(year),
     artistKo: (source.artistKo ?? "").trim(),
     artistEn: (source.artistEn ?? "").trim(),
+    artistHandle: (source.artistHandle ?? "").trim(),
     artistLine: artist.text,
     artistMissing: artist.missingSide,
     mediumKo: medium.ko,

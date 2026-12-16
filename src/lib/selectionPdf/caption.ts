@@ -1,6 +1,7 @@
 /**
  * Bilingual captions. The title is the registered original, once.
  * Support is translated only when the words say it. Panel is not wood.
+ * Hei Myung Hyun's bare mixed media is canvas. Wood panel stays wood panel.
  */
 
 import { formatKrw, formatUsd } from "./money";
@@ -13,6 +14,34 @@ export const DIM_LABEL = "크기 / Dimensions";
 export const MEDIUM_UNSPECIFIED = "재료 미기재 / Medium not specified";
 export const MIXED_NO_SUPPORT_KO = "혼합재료 (지지체 미기재)";
 export const MIXED_NO_SUPPORT_EN = "Mixed media (support not specified)";
+/** Hei Myung Hyun. Bare mixed media on this profile is canvas. Display only. */
+export const HEI_MYUNG_HYUN_ID = "8b4dc6e1-d9f7-4ac9-a626-ef61566af657";
+export const HEI_MIXED_CANVAS_KO = "캔버스에 혼합 재료";
+export const HEI_MIXED_CANVAS_EN = "Mixed media on canvas";
+
+export type MediumArtist = {
+  artistId?: string | null;
+  artistHandle?: string | null;
+  artistNameKo?: string | null;
+};
+
+function cleanText(value: string | null | undefined): string {
+  return (value ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+function hasHangul(value: string): boolean {
+  return /[가-힣]/.test(value.normalize("NFC"));
+}
+
+/** Exact id, exact handle, or the exact Korean display name. Similar strings do not match. */
+export function isHeiMyungHyun(artist: MediumArtist | null | undefined): boolean {
+  if (!artist) return false;
+  const id = (artist.artistId ?? "").trim().toLowerCase();
+  if (id && id === HEI_MYUNG_HYUN_ID) return true;
+  const handle = (artist.artistHandle ?? "").trim().toLowerCase().replace(/^@/, "");
+  if (handle === "heimyunghyun") return true;
+  return cleanText(artist.artistNameKo) === "현혜명";
+}
 
 export function originalTitle(row: {
   title?: string | null;
@@ -80,6 +109,14 @@ function materialOf(value: string): Pair | null {
     pencil: { ko: "연필", en: "Pencil" },
     pigment: { ko: "안료", en: "Pigment" },
     pastel: { ko: "파스텔", en: "Pastel" },
+    graphite: { ko: "흑연", en: "Graphite" },
+    "color pencil": { ko: "색연필", en: "Color pencil" },
+    "color pencils": { ko: "색연필", en: "Color pencils" },
+    "coloured pencil": { ko: "색연필", en: "Coloured pencil" },
+    "coloured pencils": { ko: "색연필", en: "Coloured pencils" },
+    chalk: { ko: "초크", en: "Chalk" },
+    conte: { ko: "콩테", en: "Conte" },
+    "conté": { ko: "콩테", en: "Conté" },
   };
   return table[key] ?? null;
 }
@@ -89,28 +126,52 @@ function supportOf(value: string): Pair | null {
   if (key === "paper mounted on wood panel") {
     return { ko: "목재 패널에 배접한 종이", en: "paper mounted on wood panel" };
   }
-  if (key === "wood panel") return { ko: "목재 패널", en: "wood panel" };
-  if (key === "canvas") return { ko: "캔버스", en: "canvas" };
-  if (key === "linen") return { ko: "린넨", en: "linen" };
-  if (key === "plywood") return { ko: "합판", en: "plywood" };
-  if (key === "panel") return { ko: "패널", en: "panel" };
-  if (key === "board") return { ko: "보드", en: "board" };
-  if (key === "paper") return { ko: "종이", en: "paper" };
-  if (key === "wood") return { ko: "목재", en: "wood" };
-  return null;
+  const table: Record<string, Pair> = {
+    "wood panel": { ko: "목재 패널", en: "wood panel" },
+    canvas: { ko: "캔버스", en: "canvas" },
+    linen: { ko: "린넨", en: "linen" },
+    plywood: { ko: "합판", en: "plywood" },
+    panel: { ko: "패널", en: "panel" },
+    board: { ko: "보드", en: "board" },
+    paper: { ko: "종이", en: "paper" },
+    wood: { ko: "목재", en: "wood" },
+    hanji: { ko: "한지", en: "hanji" },
+    sunji: { ko: "순지", en: "sunji" },
+    "sunji paper": { ko: "순지", en: "sunji paper" },
+    jangji: { ko: "장지", en: "jangji" },
+    plexiglass: { ko: "플렉시글라스", en: "plexiglass" },
+    cotton: { ko: "면", en: "cotton" },
+    "cotton paper": { ko: "면지", en: "cotton paper" },
+    canvasboard: { ko: "캔버스 보드", en: "canvasboard" },
+    "canvas board": { ko: "캔버스 보드", en: "canvas board" },
+    "printmaking paper": { ko: "판화지", en: "printmaking paper" },
+  };
+  return table[key] ?? null;
 }
 
 export function translateMedium(english: string): Pair | null {
-  const clean = english.trim().replace(/\s+/g, " ");
+  const clean = cleanText(english);
   if (!clean) return null;
   const exact = EXACT.find((row) => row.key === clean.toLowerCase());
   if (exact) return { ko: exact.ko, en: exact.en };
   const split = clean.match(/^(.+?)\s+on\s+(.+)$/i);
-  if (!split) return null;
-  const material = materialOf(split[1]);
-  const support = supportOf(split[2]);
-  if (!material || !support) return null;
-  return { ko: `${support.ko}에 ${material.ko}`, en: `${material.en} on ${support.en}` };
+  if (split) {
+    const material = materialOf(split[1]);
+    const support = supportOf(split[2]);
+    if (material && support) {
+      return { ko: `${support.ko}에 ${material.ko}`, en: `${material.en} on ${support.en}` };
+    }
+  }
+  const wholeSupport = supportOf(clean);
+  if (wholeSupport) return { ko: wholeSupport.ko, en: clean };
+  return materialOf(clean);
+}
+
+function isUnspecifiedMixed(ko: string, en: string): boolean {
+  if (ko === MIXED_NO_SUPPORT_KO && (en === "" || en === MIXED_NO_SUPPORT_EN)) return true;
+  if (en === MIXED_NO_SUPPORT_EN && ko === "") return true;
+  if (hasHangul(ko) || hasHangul(en)) return false;
+  return (en || ko).toLowerCase() === "mixed media";
 }
 
 export type SupportTag =
@@ -154,9 +215,12 @@ export function mediumLine(input: {
   legacy?: string | null;
   overrideKo?: string | null;
   overrideEn?: string | null;
+  artistId?: string | null;
+  artistHandle?: string | null;
+  artistNameKo?: string | null;
 }): { text: string; warning: MediumWarning; ko: string; en: string } {
-  const overrideKo = (input.overrideKo ?? "").trim();
-  const overrideEn = (input.overrideEn ?? "").trim();
+  const overrideKo = cleanText(input.overrideKo);
+  const overrideEn = cleanText(input.overrideEn);
   if (overrideKo || overrideEn) {
     const ko = overrideKo;
     const en = overrideEn;
@@ -164,17 +228,30 @@ export function mediumLine(input: {
     return { text: joinMedium(ko, en), warning, ko, en };
   }
 
-  let ko = (input.mediumKo ?? "").trim();
-  let en = (input.mediumEn ?? "").trim();
-  const legacy = (input.legacy ?? "").trim();
+  let ko = cleanText(input.mediumKo);
+  let en = cleanText(input.mediumEn);
+  const legacy = cleanText(input.legacy);
   if (!ko && !en && legacy) {
-    if (/[가-힣]/.test(legacy)) ko = legacy;
+    if (hasHangul(legacy)) ko = legacy;
     else en = legacy;
   }
   if (looksLikeSizeOnly(ko) || looksLikeSizeOnly(en) || looksLikeSizeOnly(legacy)) {
     return { text: MEDIUM_UNSPECIFIED, warning: "sizeOnly", ko: "", en: "" };
   }
-  if (en && !ko) {
+  // English saved in the Korean column is still an English source.
+  if (!hasHangul(ko) && !hasHangul(en)) {
+    const source = en || ko;
+    if (source) {
+      const translated = translateMedium(source);
+      if (translated) {
+        ko = translated.ko;
+        en = translated.en;
+      } else {
+        en = source;
+        ko = "";
+      }
+    }
+  } else if (en && !ko) {
     const translated = translateMedium(en);
     if (translated) {
       ko = translated.ko;
@@ -184,7 +261,11 @@ export function mediumLine(input: {
     const known = KO_TO_EN.get(ko);
     if (known) en = known;
   }
-  if (!ko && !en) return { text: MEDIUM_UNSPECIFIED, warning: "missing", ko: "", en: "" };
+  if (isHeiMyungHyun(input) && isUnspecifiedMixed(ko, en)) {
+    ko = HEI_MIXED_CANVAS_KO;
+    en = HEI_MIXED_CANVAS_EN;
+  }
+  if (!ko && !en) return { text: "", warning: "missing", ko: "", en: "" };
   if (ko && en && supportsConflict(ko, en)) {
     return { text: MEDIUM_UNSPECIFIED, warning: "conflict", ko: "", en: "" };
   }

@@ -1,6 +1,19 @@
 # Abstract MVP — HANDOFF (Single Source of Truth)
 
-Last updated: 2026-12-08
+Last updated: 2026-12-16
+
+## 2026-12-16 — 셀렉션 PDF 재료를 한영으로 병기
+
+> **Supabase SQL:** 없음. Supabase SQL 돌려야 할 것은 없음.
+>
+> **환경 변수 추가·변경 없음.**
+
+- 원인: 한글은 `medium_en`만 있고 `medium_ko`가 비어 있을 때만 붙었다. `Mixed media`는 `혼합재료 (지지체 미기재) / Mixed media (support not specified)`가 됐다. 영문이 `medium_ko`에만 있는 `Mixed media on wood panel`은 한글 칸으로 보고 사전을 타지 않아 영어만 남았다.
+- 한글이 없는 재료는 기존 사전으로 `한글 / English`를 만든다. 사전에 없는 지지체·기법은 같은 `지지체에 기법` 패턴으로만 보완한다. 알 수 없는 원문은 영어 그대로다. 재료가 비면 줄을 만들지 않는다.
+- 현혜명(프로필 `8b4dc6e1-d9f7-4ac9-a626-ef61566af657`, 핸들 `heimyunghyun`, 표시 이름 `현혜명`)의 지지체 없는 혼합재료만 `캔버스에 혼합 재료 / Mixed media on canvas`로 표기한다. 우드 패널은 `목재 패널에 혼합재료 / Mixed media on wood panel`이다. 다른 작가의 미기재는 바꾸지 않는다. 저장된 재료 값은 그대로다.
+- 제목, 작가, 연도, 크기, 가격, 꼬리말, 테마, 글꼴, 180dpi, 폰트 전체 임베드는 그대로다. 검색, 피드, 셀렉션 정렬은 그대로다.
+
+**Verified:** `npx tsc --noEmit`. `npx tsx tests/selection-pdf.test.ts` 통과. 로그인 없이 재료 문자열만 확인. 현혜명 미기재 혼합재료 317점은 캔버스 한영, 우드 패널 혼합재료 130점은 목재 패널 한영. 다른 작가 미기재 11점은 `혼합재료 (지지체 미기재) / Mixed media (support not specified)`.
 
 ## 2026-12-08 — 작가 이름 검색에 참여 전시를 포함
 

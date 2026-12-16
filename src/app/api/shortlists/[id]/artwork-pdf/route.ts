@@ -212,15 +212,16 @@ async function loadSources(supabase: SupabaseClient, ids: string[]): Promise<Map
           .filter((id): id is string => !!id),
       ),
     ];
-    const profiles = new Map<string, { ko: string | null; en: string | null }>();
+    const profiles = new Map<string, { ko: string | null; en: string | null; handle: string | null }>();
     if (artistIds.length > 0) {
       const { data: people, error: peopleError } = await supabase
         .from("profiles")
-        .select("id, display_name, display_name_ko, display_name_en")
+        .select("id, username, display_name, display_name_ko, display_name_en")
         .in("id", artistIds);
       if (peopleError) throw new Error("profiles");
       for (const person of (people ?? []) as {
         id: string;
+        username: string | null;
         display_name: string | null;
         display_name_ko: string | null;
         display_name_en: string | null;
@@ -228,6 +229,7 @@ async function loadSources(supabase: SupabaseClient, ids: string[]): Promise<Map
         profiles.set(person.id, {
           ko: person.display_name_ko || (person.display_name && /[가-힣]/.test(person.display_name) ? person.display_name : null),
           en: person.display_name_en || (person.display_name && !/[가-힣]/.test(person.display_name) ? person.display_name : null),
+          handle: person.username,
         });
       }
     }
@@ -256,6 +258,7 @@ async function loadSources(supabase: SupabaseClient, ids: string[]): Promise<Map
         images: imagesById.get(id) ?? [],
         artistKo: person?.ko ?? null,
         artistEn: person?.en ?? null,
+        artistHandle: person?.handle ?? null,
       });
     }
   }
@@ -323,6 +326,9 @@ function pageInput(
     mediumEn: work.mediumEn,
     overrideKo: patch?.mediumKo,
     overrideEn: patch?.mediumEn,
+    artistId: work.artistId,
+    artistHandle: work.artistHandle,
+    artistNameKo: work.artistKo,
   });
   const artist = artistLine(patch?.artistKo ?? work.artistKo, patch?.artistEn ?? work.artistEn);
   const dimensionText = (patch?.dimensions ?? "").trim() || (work.dimensionUnclear ? "" : work.dimensions);

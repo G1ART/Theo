@@ -289,10 +289,75 @@ const root = process.cwd();
   assert.equal(caption.dimensionCaption({ size: "91x72" }).unclear, true);
   assert.equal(caption.dimensionCaption({ size: "91x72" }).areaCm2, null);
 
-  assert.equal(caption.mediumLine({ mediumEn: "Mixed media on wood panel" }).text, "목재 패널에 혼합재료 / Mixed media on wood panel");
+  const unspecified = "혼합재료 (지지체 미기재) / Mixed media (support not specified)";
+  const heiCanvas = "캔버스에 혼합 재료 / Mixed media on canvas";
+  const woodPanel = "목재 패널에 혼합재료 / Mixed media on wood panel";
+  assert.equal(caption.mediumLine({ mediumEn: "Mixed media on wood panel" }).text, woodPanel);
   assert.equal(caption.mediumLine({ mediumEn: "Acrylic on canvas" }).text, "캔버스에 아크릴 / Acrylic on canvas");
-  assert.equal(caption.mediumLine({ mediumEn: "Mixed Media" }).text, "혼합재료 (지지체 미기재) / Mixed media (support not specified)");
+  assert.equal(caption.mediumLine({ mediumEn: "Mixed Media" }).text, unspecified);
+  assert.equal(caption.mediumLine({ mediumKo: "Mixed media" }).text, unspecified);
   assert.equal(caption.mediumLine({ mediumEn: "Mixed media on panel" }).text, "패널에 혼합재료 / Mixed media on panel");
+  assert.equal(caption.mediumLine({ mediumEn: "Graphite on Paper" }).text, "종이에 흑연 / Graphite on paper");
+  assert.equal(caption.mediumLine({ mediumEn: "Acrylic, mixed midea" }).text, "Acrylic, mixed midea");
+  assert.equal(caption.mediumLine({}).text, "");
+  assert.equal(caption.mediumLine({ mediumKo: " ", mediumEn: null, legacy: " " }).text, "");
+  assert.equal(caption.mediumLine({
+    mediumKo: "순지에 혼합재료".normalize("NFD"),
+    mediumEn: "Mixed media on Sunji paper",
+  }).text, "순지에 혼합재료 / Mixed media on Sunji paper");
+  assert.equal(caption.mediumLine({
+    mediumEn: "Mixed media",
+    artistId: caption.HEI_MYUNG_HYUN_ID,
+  }).text, heiCanvas);
+  assert.equal(caption.mediumLine({
+    mediumKo: "Mixed Media",
+    artistHandle: "@heimyunghyun",
+  }).text, heiCanvas);
+  assert.equal(caption.mediumLine({
+    mediumEn: "mixed media",
+    artistNameKo: "현혜명",
+  }).text, heiCanvas);
+  assert.equal(caption.mediumLine({
+    mediumKo: "혼합재료 (지지체 미기재)",
+    mediumEn: "Mixed media (support not specified)",
+    artistNameKo: "현혜명",
+  }).text, heiCanvas);
+  assert.equal(caption.mediumLine({
+    mediumKo: "Mixed media on wood panel",
+    artistId: caption.HEI_MYUNG_HYUN_ID,
+    artistHandle: "heimyunghyun",
+    artistNameKo: "현혜명",
+  }).text, woodPanel);
+  assert.equal(caption.mediumLine({
+    mediumKo: "목재 패널에 혼합재료",
+    mediumEn: "Mixed media on wood panel",
+    artistId: caption.HEI_MYUNG_HYUN_ID,
+  }).text, woodPanel);
+  assert.equal(caption.mediumLine({
+    mediumEn: "Mixed media on canvas",
+    artistNameKo: "현혜명",
+  }).text, "캔버스에 혼합재료 / Mixed media on canvas");
+  assert.equal(caption.mediumLine({
+    mediumKo: "캔버스에 혼합 재료",
+    mediumEn: "Mixed media on canvas",
+    artistId: caption.HEI_MYUNG_HYUN_ID,
+  }).text, heiCanvas);
+  assert.equal(caption.mediumLine({
+    mediumEn: "Mixed media",
+    artistNameKo: "현혜명희",
+  }).text, unspecified);
+  assert.equal(caption.mediumLine({
+    mediumEn: "Mixed media",
+    artistHandle: "heimyunghyun2",
+  }).text, unspecified);
+  assert.equal(caption.mediumLine({
+    mediumEn: "Mixed media",
+    artistNameKo: "Hei Myung Hyun",
+  }).text, unspecified);
+  assert.equal(caption.mediumLine({
+    mediumEn: "Mixed media",
+    artistId: "11111111-1111-4111-8111-111111111111",
+  }).text, unspecified);
   assert.equal(caption.supportTag("woodcut on paper"), null);
   assert.equal(caption.mediumLine({ mediumKo: "캔버스에 유채", mediumEn: "Oil on wood panel" }).warning, "conflict");
   assert.equal(caption.mediumLine({ mediumKo: "캔버스에 유채", mediumEn: "Oil on wood panel" }).text, caption.MEDIUM_UNSPECIFIED);
@@ -364,6 +429,59 @@ const root = process.cwd();
   assert.equal(gated.shareable, "blank");
   assert.equal(gated.imagePath, "works/display.jpg");
   assert.equal(JSON.stringify(gated).includes("999999"), false);
+
+  const planned = (partial: {
+    medium?: string | null;
+    mediumKo?: string | null;
+    mediumEn?: string | null;
+    artistId?: string | null;
+    artistKo?: string | null;
+    artistEn?: string | null;
+    artistHandle?: string | null;
+  }) => assemble.planWork({
+    id: "w-medium",
+    title: "Once Upon a Time",
+    titleKo: null,
+    titleEn: null,
+    year: 1996,
+    medium: partial.medium ?? null,
+    mediumKo: partial.mediumKo ?? null,
+    mediumEn: partial.mediumEn ?? null,
+    size: "16x16",
+    sizeUnit: "in",
+    widthCm: null,
+    heightCm: null,
+    depthCm: null,
+    dimsConfirmedAt: null,
+    visibility: "public",
+    artistId: partial.artistId ?? null,
+    viewerFields: null,
+    images: [],
+    artistKo: partial.artistKo ?? null,
+    artistEn: partial.artistEn ?? null,
+    artistHandle: partial.artistHandle ?? null,
+  }, "w-medium", 0);
+  assert.equal(planned({
+    medium: "Mixed media",
+    mediumKo: "Mixed media",
+    artistId: caption.HEI_MYUNG_HYUN_ID,
+    artistKo: "현혜명",
+    artistEn: "Hei Myung Hyun",
+    artistHandle: "heimyunghyun",
+  }).medium, "캔버스에 혼합 재료 / Mixed media on canvas");
+  assert.equal(planned({
+    medium: "Mixed media on wood panel",
+    mediumKo: "Mixed media on wood panel",
+    artistHandle: "heimyunghyun",
+  }).medium, "목재 패널에 혼합재료 / Mixed media on wood panel");
+  assert.equal(planned({
+    medium: "Mixed media",
+    mediumEn: "Mixed media",
+    artistId: "22222222-2222-4222-8222-222222222222",
+    artistKo: "다른작가",
+    artistHandle: "other-artist",
+  }).medium, "혼합재료 (지지체 미기재) / Mixed media (support not specified)");
+  assert.equal(planned({ medium: null, mediumKo: null, mediumEn: null }).medium, "");
 
   const ordered = assemble.orderedSelection([
     { artworkId: null, exhibitionId: "ex", position: 0, createdAt: "2020-01-01" },
